@@ -6,6 +6,7 @@ import { FOLDERS } from '@/lib/templates';
 import { useApp } from '@/components/Shell';
 import { Av, Ic, LabelChip, fut, rel } from '@/components/icons';
 import ThreadPane, { moveThreads } from '@/components/ThreadPane';
+import { decodeEntities } from '@/lib/text';
 
 const FILTERS: Record<string, [string, (t: any, me: any) => boolean]> = {
   all: ['All', () => true],
@@ -140,7 +141,7 @@ function Triage() {
                 <div className="r1"><b>{(t.participants || []).join(', ') || '—'}</b>{t.message_count > 1 && <span className="mu">{t.message_count}</span>}
                   <span className="tm">{f === 'later' && t.snooze_until ? 'Returns ' + fut(t.snooze_until) : t.last_message_at ? rel(t.last_message_at) : ''}</span></div>
                 <div className="r2">{t.subject}</div>
-                <div className="r3"><span className="sn">{f === 'drafts' ? 'Draft: ' + t.draft : t.snippet}</span>
+                <div className="r3"><span className="sn">{f === 'drafts' ? 'Draft: ' + t.draft : decodeEntities(t.snippet)}</span>
                   {t.pinned && <Ic k="book" />}{t.has_attachments && <Ic k="clip" />}{t.labels?.[0] && <LabelChip l={t.labels[0]} />}</div>
               </div>
             </div>

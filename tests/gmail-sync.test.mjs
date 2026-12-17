@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   runMailboxBatch, MAX_MESSAGES_PER_BATCH, MIN_RETRY_MS, retryDelay,
-  isQuotaError, initialQuery, getInitialDays
+  isQuotaError, initialQuery, getInitialDays, LIVE_PAGE_SIZE
 } from '../lib/sync-engine.ts';
 import { acquireSyncLease, releaseSyncLease } from '../lib/sync-store.ts';
 
@@ -158,10 +158,10 @@ test('empty mailbox completes and persists valid history cursor', async () => {
   assert.deepEqual(f.completed,['1000']);
 });
 
-test('large backlog is bounded to forty message attempts', async () => {
-  const f = fixture({ pages: [{ ids: Array.from({length: 100},(_,i)=>String(i)) }] });
+test('large backlog is bounded to the per-batch message cap', async () => {
+  const f = fixture({ pages: [{ ids: Array.from({length: MAX_MESSAGES_PER_BATCH + 60},(_,i)=>String(i)) }] });
   const result = await f.batch();
-  assert.equal(result.imported,40); assert.equal(result.status,'pending');
+  assert.equal(result.imported,MAX_MESSAGES_PER_BATCH); assert.equal(result.status,'pending');
   assert.equal(f.state.pending.length,60);
   assert.equal(f.checkpoint,null);
 });
@@ -218,4 +218,46 @@ test('expired lease recovers after a crashed invocation', async () => {
   const db = mockDB();
   db.table.set('gmail_sync:global_lock',JSON.stringify({token:'old',expiresAt:Date.now()-1}));
   assert.ok(await acquireSyncLease(db));
+});
+
+test('new mail is imported first while an initial backfill is still running', async () => {
+  const backlog = Array.from({length: 300}, (_, i) => 'old' + i);
+  const f = fixture({ pages: [{ ids: backlog.slice(0,100), nextPageToken: '1' }, { ids: backlog.slice(100,200), nextPageToken: '2' }, { ids: backlog.slice(200), nextPageToken: null }] });
+  let recent = [];
+  const afters = [];
+  f.d.listRecent = async after => { afters.push(after); return recent; };
+  await f.batch(10);                       // starts the backfill
+  const firstAfter = f.state.liveAfter;
+  assert.ok(firstAfter > 0);
+  recent = ['new2', 'new1'];               // newest first, as Gmail returns them
+  f.advance(MIN_RETRY_MS + 1);
+  await f.batch(10);
+  assert.ok(f.seen.has('new1') && f.seen.has('new2'), 'new mail imported during backfill');
+  const order = f.calls.filter(c => c[0] === 'import').map(c => c[1]);
+  assert.ok(order.indexOf('new1') < order.indexOf('new2'), 'oldest of the new mail first');
+  assert.ok(f.state.liveAfter >= firstAfter, 'live window advances after a complete page');
+  assert.equal(f.checkpoint, null, 'history checkpoint waits for the whole backfill');
+});
+
+test('a full page of new mail keeps the live window so nothing is skipped', async () => {
+  const f = fixture({ pages: [{ ids: ['a'], nextPageToken: '1' }, { ids: ['b'], nextPageToken: null }] });
+  const flood = Array.from({length: LIVE_PAGE_SIZE}, (_, i) => 'n' + i);
+  f.d.listRecent = async () => flood;
+  await f.batch(5);
+  const after = f.state.liveAfter;
+  f.advance(MIN_RETRY_MS + 1);
+  await f.batch(5);
+  assert.equal(f.state.liveAfter, after);
+});
+
+test('a backfill saved before this update derives its live window from the query', async () => {
+  const f = fixture({ pages: [{ ids: ['a','b','c'], nextPageToken: '1' }, { ids: ['d'], nextPageToken: null }] });
+  await f.batch(1);
+  const s = f.state; delete s.liveAfter;
+  await f.d.save(s);
+  let asked = null;
+  f.d.listRecent = async after => { asked = after; return []; };
+  f.advance(MIN_RETRY_MS + 1);
+  await f.batch(1);
+  assert.ok(asked !== null && asked > 0);
 });

@@ -1,7 +1,8 @@
 import { supabaseAdmin } from './supabase/server';
 import { gmailFor, hdr, htmlToText, parseAddr, parseList, walk } from './gmail';
+import { decodeEntities, looksAutomated } from './text';
 import { deliver } from './send';
-import { errorStatus, getInitialDays, runMailboxBatch, type SyncResult } from './sync-engine';
+import { errorStatus, getInitialDays, LIVE_PAGE_SIZE, runMailboxBatch, type SyncResult } from './sync-engine';
 import { acquireSyncLease, releaseSyncLease, loadSyncState, saveSyncState, readSetting, writeSetting } from './sync-store';
 
 type DB = ReturnType<typeof supabaseAdmin>;
@@ -70,7 +71,10 @@ export async function importMessage(gmail: any, mb: any, id: string) {
     const client_id = await matchClient(db, outbound ? to[0] : from.email);
     const ins = await db.from('threads').insert({
       mailbox_id: mb.id, gmail_thread_id: m.threadId, subject, client_id,
-      folder: outbound ? 'cleared' : 'inbox', unread: !outbound, last_message_at: sentAt
+      folder: outbound ? 'cleared' : 'inbox', unread: !outbound, last_message_at: sentAt,
+      labels: !outbound && looksAutomated(from.email, {
+        listUnsubscribe: hdr(m, 'List-Unsubscribe'), precedence: hdr(m, 'Precedence'), autoSubmitted: hdr(m, 'Auto-Submitted')
+      }) ? ['FYI'] : []
     }).select().single();
     if (ins.error && ins.error.code !== '23505') throw ins.error;
     th = ins.data;
@@ -85,7 +89,7 @@ export async function importMessage(gmail: any, mb: any, id: string) {
   const { error } = await db.from('messages').insert({
     thread_id: th.id, gmail_message_id: id, from_name: from.name, from_email: from.email,
     to_emails: to, cc_emails: parseList(hdr(m, 'Cc')), sent_at: sentAt,
-    body_text: text, body_html: body.html || null, snippet: m.snippet || '',
+    body_text: text, body_html: body.html || null, snippet: decodeEntities(m.snippet),
     rfc_message_id: hdr(m, 'Message-ID') || hdr(m, 'Message-Id'), is_outbound: outbound, attachments: body.att
   });
   if (error) {
@@ -128,6 +132,12 @@ async function syncMailbox(mb: any, deadline: number): Promise<SyncResult> {
         ids: (r.data.history || []).flatMap((h: any) => (h.messagesAdded || []).map((a: any) => a.message?.id)),
         nextPageToken: r.data.nextPageToken, historyId: r.data.historyId
       };
+    },
+    listRecent: async afterSeconds => {
+      const r = await (await client()).users.messages.list({
+        userId: 'me', q: `after:${afterSeconds} -in:chats -in:spam -in:trash`, maxResults: LIVE_PAGE_SIZE
+      }, options);
+      return (r.data.messages || []).map((x: any) => x.id);
     },
     importOne: async id => importMessage(await client(), mb, id),
     complete: async historyId => {

@@ -5,6 +5,7 @@ import { LABELS } from '@/lib/templates';
 import { useApp } from './Shell';
 import { Av, Ic, LabelChip, fut, rel, today } from './icons';
 import CreateWork from './CreateWork';
+import { decodeEntities } from '@/lib/text';
 
 const at9 = (days: number) => { const x = new Date(); x.setDate(x.getDate() + days); x.setHours(9, 0, 0, 0); return x; };
 const SNOOZE: Record<string, () => Date> = {
@@ -37,6 +38,7 @@ export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; 
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
   const [mk, setMk] = useState(false);
+  const [side, setSide] = useState(false);
 
   const load = useCallback(async () => {
     const [m, c] = await Promise.all([
@@ -147,6 +149,7 @@ export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; 
               {t.folder !== 'inbox' && <button onClick={() => move('inbox')}>Move to Triage</button>}
               <button onClick={() => setMk(true)}>Create work from email</button>
             </div></details>
+          <button className={'ib narrowonly ' + (side ? 'on' : '')} title="Details" aria-label="Show details" aria-expanded={side} onClick={() => setSide(s => !s)}><Ic k="panel" /></button>
           {t.folder !== 'cleared' && <button className="pri" onClick={() => move('cleared')}><Ic k="check" />Clear</button>}
         </div>
 
@@ -166,15 +169,15 @@ export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; 
           const nm = m.is_outbound ? (m.from_name || 'Me') : (m.from_name || m.from_email);
           if (!isOpen) return (
             <div key={m.id} className="msg cl" onClick={() => setExp(x => ({ ...x, [m.id]: true }))}>
-              <Av name={nm} /><b>{nm}</b><span className="sn mu">{m.snippet || m.body_text}</span><span className="tm">{fut(m.sent_at)}</span>
+              <Av name={nm} /><b>{nm}</b><span className="sn mu">{decodeEntities(m.snippet) || m.body_text}</span><span className="tm">{fut(m.sent_at)}</span>
             </div>
           );
           return (
             <div key={m.id} className="msg">
               <div className="mh">
                 <Av name={nm} />
-                <div className="who"><b>{nm}</b> <span className="mu">({m.from_email})</span> → {(m.to_emails || []).join(', ') || '—'}{m.cc_emails?.length ? <span className="mu"> · cc {m.cc_emails.join(', ')}</span> : null}</div>
-                <span className="tm">{m.status === 'scheduled' ? 'Scheduled · ' + fut(m.sent_at) : m.status === 'failed' ? 'Failed to send' : `${fut(m.sent_at)} (${rel(m.sent_at)})`}</span>
+                <div className="who"><div className="who1"><b>{nm}</b> <span className="mu">{m.from_email}</span></div><div className="who2">to {(m.to_emails || []).join(', ') || '—'}{m.cc_emails?.length ? ` · cc ${m.cc_emails.join(', ')}` : ''}</div></div>
+                <span className="tm" title={m.status === 'sent' ? rel(m.sent_at) : undefined}>{m.status === 'scheduled' ? 'Scheduled · ' + fut(m.sent_at) : m.status === 'failed' ? 'Failed to send' : fut(m.sent_at)}</span>
                 {m.body_html && <button className="lk" onClick={() => setHtml(h => ({ ...h, [m.id]: !h[m.id] }))}>{html[m.id] ? 'Plain text' : 'Original'}</button>}
                 {!last && <button className="lk" aria-label="Collapse" onClick={() => setExp(x => ({ ...x, [m.id]: false }))}><Ic k="up" /></button>}
               </div>
@@ -209,7 +212,7 @@ export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; 
         )}
       </div>
 
-      <aside className="tc"><div className="pr">
+      <aside className={'tc' + (side ? ' open' : '')}>{side && <button className="sb-ic narrowonly tc-x" onClick={() => setSide(false)} aria-label="Close details">×</button>}<div className="pr">
         <h4>Notify me</h4>
         <select value={t.notify || 'all'} onChange={e => upd({ notify: e.target.value }, 'Saved')} aria-label="Notify me">
           <option value="all">New emails and comments</option><option value="cm">Comments only</option><option value="off">Off</option>

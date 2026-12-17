@@ -1,6 +1,9 @@
 // A resumable, quota-aware mailbox import. No Gmail or database SDK dependency:
 // all external operations are injected so this state machine can be tested.
-export const MAX_MESSAGES_PER_BATCH = 40;
+export const MAX_MESSAGES_PER_BATCH = 100;
+// New mail checked first on every tick while an initial backfill is still running.
+export const LIVE_PAGE_SIZE = 100;
+const LIVE_OVERLAP_MS = 5 * 60_000;
 export const MIN_RETRY_MS = 65_000;
 const MAX_RETRY_MS = 15 * 60_000;
 const MIN_REQUEST_TIME_MS = 10_000;
@@ -16,6 +19,8 @@ export type SyncState = {
   lastPage: boolean;
   notBefore: number;
   failures: number;
+  // Initial mode only: mail received after this time is fetched first on every tick.
+  liveAfter?: number | null;
 };
 export type SyncResult = {
   imported: number; processed?: number; status: 'complete' | 'pending' | 'backoff' | 'error';
@@ -31,6 +36,8 @@ type Dependencies = {
   list: (state: SyncState) => Promise<Page>;
   importOne: (id: string) => Promise<boolean>;
   complete: (historyId: string) => Promise<void>;
+  // Newest message IDs received after a Unix time (seconds), newest first, at most LIVE_PAGE_SIZE.
+  listRecent?: (afterSeconds: number) => Promise<string[]>;
 };
 
 export function errorStatus(e: any): number {
@@ -61,6 +68,10 @@ function freshState(mailbox: Mailbox): SyncState {
     lastPage: false, notBefore: 0, failures: 0
   };
 }
+function liveStartFromQuery(query: string | null): number | null {
+  const m = /before:(\d+)/.exec(query || '');
+  return m ? (Number(m[1]) - 1) * 1000 - LIVE_OVERLAP_MS : null;
+}
 export function initialQuery(now: number, days: number, previousSync?: string | null) {
   const last = previousSync ? Date.parse(previousSync) : NaN;
   // If Gmail's history cursor expired, include all time since the last successful sync.
@@ -89,7 +100,28 @@ export async function runMailboxBatch(
       state.targetHistoryId = await d.profile();
       if (!state.targetHistoryId) throw new Error('Gmail returned no history cursor.');
       state.query = initialQuery(d.now(), days, mailbox.last_synced_at);
+      state.liveAfter = d.now() - LIVE_OVERLAP_MS;
       await d.save(state);
+    }
+    // While the backlog is imported (oldest pages last), fetch mail that arrived since
+    // the backfill started so Triage never falls behind. Imports are idempotent.
+    if (state.mode === 'initial' && d.listRecent && enoughTime()) {
+      if (state.liveAfter == null) state.liveAfter = liveStartFromQuery(state.query);
+      if (state.liveAfter != null) {
+        const tickStart = d.now();
+        const recent = (await d.listRecent(Math.floor(state.liveAfter / 1000))).filter(Boolean).reverse();
+        let done = true;
+        for (const id of recent) {
+          if (!enoughTime() || attempted >= maxMessages) { done = false; break; }
+          attempted++;
+          if (await d.importOne(id)) imported++;
+        }
+        // Advance only after a complete, non-truncated page, keeping an overlap window.
+        if (done && recent.length < LIVE_PAGE_SIZE) {
+          state.liveAfter = Math.max(state.liveAfter, tickStart - LIVE_OVERLAP_MS);
+          await d.save(state);
+        }
+      }
     }
     while (enoughTime() && attempted < maxMessages && pages < 5) {
       if (state.pending.length === 0) {
