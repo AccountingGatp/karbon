@@ -30,6 +30,7 @@ Throughout this guide, replace:
    - `supabase/migrations/20261217120000_mailbox_clients.sql` (link a client's email IDs to the client)
    - `supabase/migrations/20261217140000_client_sorting.sql` (sort shared mailboxes like accounting@ into clients)
    - `supabase/migrations/20261217150000_person_aware_triage_groups.sql` (show actual group people and their matching emails)
+   - `supabase/migrations/20261217160000_team_pending_members.sql` (pre-register company teammates in Settings)
 
    Every migration is safe to run again. **Already live?** Just run the newest file you haven't run yet.
 3. In a new query, run this with **your** domain:

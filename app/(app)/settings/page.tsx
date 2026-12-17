@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { sb } from '@/lib/supabase/client';
 import { useApp } from '@/components/Shell';
 import { rel } from '@/components/icons';
+import { newTeamRegistration, normalizedEmail, pendingTeamRows, type PendingTeamMember } from '@/lib/team-roster';
 
 const ERR: Record<string, string> = {
   not_allowed: 'Only admins and partners can connect mailboxes.',
@@ -20,16 +21,27 @@ function Settings() {
   const [mbs, setMbs] = useState<any[]>([]);
   const [team, setTeam] = useState<any[]>(people);
   const [busy, setBusy] = useState(false);
+  const [registrations, setRegistrations] = useState<PendingTeamMember[]>([]);
+  const [registering, setRegistering] = useState(false);
+  const [teamForm, setTeamForm] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+  const [teamError, setTeamError] = useState('');
+  const [rosterError, setRosterError] = useState('');
   const [clients, setClients] = useState<any[]>([]);
 
   const admin = me && ['admin', 'partner'].includes(me.role);
 
   const load = useCallback(async () => {
-    const [m, p] = await Promise.all([
+    const [m, p, pending] = await Promise.all([
       sb().from('mailboxes').select('*').order('position').order('email'),
-      sb().from('profiles').select('*').order('full_name')
+      sb().from('profiles').select('*').order('full_name'),
+      sb().from('team_pending_members').select('email,full_name,created_at').order('full_name')
     ]);
-    setMbs(m.data || []); setTeam(p.data || []);
+    if (!m.error) setMbs(m.data || []);
+    if (!p.error) setTeam(p.data || []);
+    if (!pending.error) { setRegistrations(pending.data || []); setRosterError(''); }
+    else setRosterError('Could not load pending registrations. Please refresh.');
   }, []);
   useEffect(() => { load(); const timer = setInterval(load, 30000); return () => clearInterval(timer); }, [load]);
 
@@ -42,6 +54,28 @@ function Settings() {
     load(); reloadMailboxes();
   };
   const clientName = (id: string) => clients.find(c => c.id === id)?.name || 'Client';
+
+  const pending = pendingTeamRows(team, registrations);
+  const registerMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!admin || registering) return;
+    setRegistering(true); setTeamError('');
+    try {
+      const row = newTeamRegistration(newName, newEmail, me.email);
+      if ([...team, ...registrations].some(p => normalizedEmail(p.email) === row.email)) throw new Error('This email is already on the team.');
+      const { error } = await sb().from('team_pending_members').insert(row);
+      if (error) throw error;
+      setNewName(''); setNewEmail(''); setTeamForm(false);
+      toast('Team member added. They can sign in with their company Google account.'); await load();
+    } catch (e: any) { setTeamError(e.message || 'Could not add team member.'); }
+    finally { setRegistering(false); }
+  };
+  const removeRegistration = async (email: string) => {
+    if (!admin || !window.confirm('Remove this pending registration? This does not delete a Google account.')) return;
+    const { error } = await sb().from('team_pending_members').delete().eq('email',email);
+    toast(error ? error.message : 'Pending registration removed.');
+    if (!error) load();
+  };
 
   const syncNow = async () => {
     setBusy(true);
@@ -72,7 +106,7 @@ function Settings() {
 
       <div className="panel" style={{ marginBottom: 20 }}>
         <h3>Mailboxes</h3>
-        <p className="mu" style={{ marginTop: 0 }}>Switch off a mailbox to stop syncing it and hide its mail from Triage. To show a client&apos;s email IDs together in the sidebar, open the client in <Link href="/contacts?t=orgs">Contacts</Link> and add them under Email IDs.</p>
+        <p className="mu" style={{ marginTop: 0 }}>Switch off a mailbox to stop syncing it and hide its mail from Triage. To link a client&apos;s email IDs, open the client in <Link href="/contacts?t=orgs">Contacts</Link> and add them under Email IDs.</p>
         <div className="scroll"><table className="mbx-table">
           <thead><tr><th>Mailbox</th><th>Show in Triage</th><th>Client</th><th>Last sync</th><th>Status</th></tr></thead>
           <tbody>{mbs.map(m => (
@@ -95,17 +129,27 @@ function Settings() {
       </div>
 
       <div className="panel">
-        <h3>Team</h3>
-        <p className="mu" style={{ marginTop: 0 }}>Anyone with a company Google account can sign in. They appear here after their first sign-in.</p>
+        <div className="team-heading"><h3>Team</h3>{admin && <button onClick={() => { setTeamForm(v => !v); setTeamError(''); }} className="pri">{teamForm ? 'Cancel' : '+ Add team member'}</button>}</div>
+        <p className="mu" style={{ marginTop: 0 }}>Team members sign in with their company Google account. Pre-registered members appear below as awaiting sign-in.</p>
+        {admin && teamForm && <form className="team-register" onSubmit={registerMember}>
+          <label>Full name<input required maxLength={200} value={newName} onChange={e => setNewName(e.target.value)} placeholder="Full name" /></label>
+          <label>Company email<input required type="email" value={newEmail} onChange={e => setNewEmail(e.target.value)} placeholder="name@company.com" /></label>
+          <button className="pri" type="submit" disabled={registering}>{registering ? 'Adding…' : 'Add member'}</button>
+          {teamError && <div className="err" role="alert">{teamError}</div>}
+          <p className="mu sm">No email is sent. The member signs in with Google and receives the Associate role.</p>
+        </form>}
+        {rosterError && <p className="err">{rosterError} <button onClick={load}>Retry</button></p>}
         <div className="scroll"><table>
-          <thead><tr><th>Name</th><th>Email</th><th>Role</th></tr></thead>
+          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th></tr></thead>
           <tbody>{team.map(p => (
             <tr key={p.id}><td>{p.full_name}</td><td>{p.email}</td>
               <td>{admin && p.id !== me.id ? (
                 <select value={p.role} onChange={async e => { const { error } = await sb().from('profiles').update({ role: e.target.value }).eq('id', p.id); toast(error ? error.message : 'Role updated'); load(); }} aria-label={`Role for ${p.full_name}`}>
                   {['admin', 'partner', 'manager', 'associate'].map(r => <option key={r}>{r}</option>)}
-                </select>) : p.role}</td></tr>
-          ))}</tbody>
+                </select>) : p.role}</td><td><span className="team-status">Active</span></td></tr>
+          ))}
+          {pending.map(p => <tr key={'pending:'+p.email}><td>{p.full_name}</td><td>{p.email}</td><td>associate</td><td><div className="team-pending-status"><span className="team-status pending">Awaiting sign-in</span>{admin && <button className="team-remove" onClick={() => removeRegistration(p.email)} aria-label={`Remove pending registration for ${p.full_name}`}>Remove</button>}</div></td></tr>)}
+          </tbody>
         </table></div>
       </div>
     </>

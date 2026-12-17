@@ -510,3 +510,15 @@ tbody tr:hover td{background:#f8fafc}
 .sb-member .cnt{flex:none;font-variant-numeric:tabular-nums;font-size:12px}
 .sb-members .sb-none{padding:5px 6px;font-size:12px}
 .sb-group-retry{font-size:12px;min-height:30px;margin:4px 8px}
+
+/* Team registration remains distinct from verified Google account access. */
+.team-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.team-heading button{min-height:38px;font-size:13px}
+.team-register{display:grid;grid-template-columns:minmax(140px,1fr) minmax(220px,1.6fr) auto;gap:10px;align-items:end;padding:14px;margin:12px 0;border:1px solid var(--ln);border-radius:10px}
+.team-register label{font-size:13px;font-weight:600;display:grid;gap:4px}
+.team-register .err,.team-register p{grid-column:1/-1;margin:0}
+.team-status{color:var(--gn);font-size:13px;white-space:nowrap}
+.team-status.pending{color:var(--am)}
+.team-pending-status{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.team-remove{min-height:28px;padding:0 8px;font-size:11px}
+@media(max-width:680px){.team-register{grid-template-columns:1fr}}
