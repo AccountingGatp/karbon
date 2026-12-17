@@ -56,14 +56,17 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('keydown', h);
   }, []);
   const f = sp.get('f') || 'inbox';
-  useEffect(() => { setMobOpen(false); }, [path, f]);
+  const contactTab = sp.get('t') || 'my';
+  const contactViews = [['my','My contacts'],['people','People'],['orgs','Organizations'],['groups','Client groups'],['segments','Segments']];
+  const onContacts = path.startsWith('/contacts');
+  useEffect(() => { setMobOpen(false); }, [path, f, contactTab]);
 
   const toggle = () => setCollapsed(c => { try { localStorage.setItem('kb-side', c ? '0' : '1'); } catch { /* ignore */ } return !c; });
   const toast = (t: string) => { setMsg(t); setTimeout(() => setMsg(''), 2800); };
   const signOut = async () => { await sb().auth.signOut(); router.replace('/login'); };
 
   const onTriage = path.startsWith('/triage');
-  const title = onTriage ? FOLDERS[f] || 'Triage' : TITLES.find(([p]) => path.startsWith(p))?.[1] || '';
+  const title = onTriage ? FOLDERS[f] || 'Triage' : onContacts ? contactViews.find(([k])=>k===contactTab)?.[1] || 'Contacts' : TITLES.find(([p]) => path.startsWith(p))?.[1] || '';
   const nb = (href: string, label: string, on: boolean, ct?: any, sub?: boolean, icon?: string) => (
     <Link key={href} href={href} title={label} className={'navlink ' + (sub ? 'sub ' : '') + (on ? 'on' : '')}>
       <span className="l">{icon && <Ic k={icon} />}<span className="lbl">{label}</span></span>
@@ -86,7 +89,8 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             <div className="sb-gap" />
             {nb('/week', 'My week', path.startsWith('/week'), '', false, 'cal')}
             {nb('/work', 'Work', path.startsWith('/work'), '', false, 'brief')}
-            {nb('/contacts', 'Contacts', path.startsWith('/contacts'), '', false, 'users')}
+            {nb('/contacts?t=my', 'Contacts', onContacts && collapsed, '', false, 'users')}
+            {onContacts && !collapsed && contactViews.map(([k,label])=>nb(k==='my'?'/contacts':'/contacts?t='+k,label,contactTab===k,'',true))}
             {nb('/settings', 'Settings', path.startsWith('/settings'), '', false, 'gear')}
           </nav>
           <div className="sb-user">

@@ -24,7 +24,7 @@ Throughout this guide, replace:
    - Name: `kaarbon`
    - Region: **South Asia (Mumbai)**
    - Set a strong database password and save it somewhere safe.
-2. When the project is ready, open **SQL Editor → New query**, paste the whole of `supabase/migrations/0001_init.sql` and click **Run**. It should finish with "Success. No rows returned".
+2. When the project is ready, open **SQL Editor → New query**, paste the whole of `supabase/migrations/0001_init.sql` and click **Run**. It should finish with "Success. No rows returned". Then run `supabase/migrations/20261217062055_contacts_directory.sql` in a new query to enable the paginated Contacts directory, client groups and saved segments.
 3. In a new query, run this with **your** domain:
    ```sql
    insert into public.app_settings (key, value) values ('allowed_domain', 'yourfirm.com');

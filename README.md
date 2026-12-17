@@ -42,3 +42,9 @@ node --test tests/gmail-sync.test.mjs  # Node.js 22.18+ or 24+
 ### Gmail sync reliability
 
 The initial import and incremental Gmail history are paginated and resumable. Each tick has a bounded message/time budget, a per-mailbox cooldown, and exponential backoff for throttling. A server-only compare-and-swap lease and mailbox checkpoints use the existing `app_settings` table; no schema migration is needed. Do not delete `gmail_sync:*` settings while imports are in progress.
+
+### Contact directory
+
+Apply `supabase/migrations/20261217062055_contacts_directory.sql` after the initial database migration. The Contacts workspace provides database-side search, sorting and 25/50/100-row pagination, separate people and organization views, owner/manager assignment filters, shared client groups, dynamic contact-type segments and reusable saved segments. The new tables use the existing team-member RLS model.
+
+Run `node --test tests/*.test.mjs` (Node.js 22.18+ or 24+) for synchronization and directory regression tests.
