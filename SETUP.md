@@ -1,0 +1,169 @@
+# Kaarbon setup guide
+
+> Kaarbon is the internal name for this tool inside your firm. If you ever offer it outside the firm, rename it first: set `NEXT_PUBLIC_APP_NAME` and redeploy.
+
+Kaarbon is a shared email inbox and work tracker for your firm, built around Gmail (Google Workspace). The whole team works from the same Triage inbox: each email can be assigned, labelled, snoozed, commented on, replied to, linked to a client and turned into a work item with a checklist.
+
+This guide sets it up on **your company's own** Supabase, Google Cloud and Vercel accounts. It takes about 45 minutes the first time. You need:
+
+- Google Workspace **super admin** access (you have this)
+- A company **Supabase** account: https://supabase.com
+- A company **Vercel** account: https://vercel.com
+- A **GitHub** account to hold the code (Vercel deploys from it)
+- Optional: a domain such as `app.yourfirm.com`
+
+Throughout this guide, replace:
+- `yourfirm.com` with your company email domain
+- `APP_URL` with the address the app will run at. Start with the Vercel address you get in step 4 (for example `https://kaarbon-yourfirm.vercel.app`), then switch to your own domain later if you want one.
+
+---
+
+## Step 1: Create the database (Supabase)
+
+1. Sign in to Supabase with the **company** account and click **New project**.
+   - Name: `kaarbon`
+   - Region: **South Asia (Mumbai)**
+   - Set a strong database password and save it somewhere safe.
+2. When the project is ready, open **SQL Editor → New query**, paste the whole of `supabase/migrations/0001_init.sql` and click **Run**. It should finish with "Success. No rows returned".
+3. In a new query, run this with **your** domain:
+   ```sql
+   insert into public.app_settings (key, value) values ('allowed_domain', 'yourfirm.com');
+   ```
+   Only people with an `@yourfirm.com` Google account can join. **The first person to sign in becomes the admin**, so sign in yourself first (step 6).
+4. Open **Project Settings → API** and copy these three values for later:
+   - Project URL → `NEXT_PUBLIC_SUPABASE_URL`
+   - `anon` `public` key → `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+   - `service_role` key → `SUPABASE_SERVICE_ROLE_KEY` (secret: never share it or put it in the browser)
+
+## Step 2: Create the Google app (Google Cloud)
+
+Do this while signed in with your **Workspace admin** account.
+
+1. Go to https://console.cloud.google.com, click the project picker → **New project** → name it `Kaarbon` → **Create**, then select it.
+2. **APIs & Services → Library**: search **Gmail API** and click **Enable**.
+3. **APIs & Services → OAuth consent screen** (also called **Google Auth Platform → Branding / Audience**):
+   - User type / Audience: **Internal**. This limits the app to your Workspace users and means Google does not need to review it.
+   - App name `Kaarbon`, support email: your email. Save.
+   - **Data access / Scopes → Add or remove scopes**, add:
+     - `.../auth/gmail.modify`
+     - `openid`, `.../auth/userinfo.email`, `.../auth/userinfo.profile`
+   - Save.
+4. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
+   - Application type: **Web application**, name `Kaarbon web`
+   - **Authorized redirect URIs**, add both:
+     - `https://YOUR-PROJECT.supabase.co/auth/v1/callback` (your Supabase project URL + `/auth/v1/callback`)
+     - `APP_URL/api/gmail/callback`, for example `https://kaarbon-yourfirm.vercel.app/api/gmail/callback`
+     - For running on your own computer, also add `http://localhost:3000/api/gmail/callback`
+   - Click **Create** and copy the **Client ID** and **Client secret**.
+
+> You can come back and add the final redirect URI after step 4, once you know your Vercel address.
+
+## Step 3: Turn on Google sign-in (Supabase)
+
+1. Supabase → **Authentication → Sign In / Providers → Google** → enable it, paste the Google **Client ID** and **Client secret**, then save.
+2. Supabase → **Authentication → URL Configuration**:
+   - Site URL: `APP_URL`
+   - Redirect URLs: add `APP_URL/auth/callback` (and `http://localhost:3000/auth/callback` for local use)
+
+## Step 4: Put the app online (GitHub + Vercel)
+
+1. Create a **private** GitHub repository (for example `kaarbon`) and upload this folder's contents to it. Do **not** upload `.env.local` or `node_modules`.
+2. In Vercel: **Add New → Project → Import** the repository. Framework: Next.js (auto-detected).
+3. Before clicking Deploy, open **Environment Variables** and add every line from `.env.example` with your real values:
+
+   | Name | Value |
+   |---|---|
+   | `NEXT_PUBLIC_SUPABASE_URL` | from step 1 |
+   | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | from step 1 |
+   | `SUPABASE_SERVICE_ROLE_KEY` | from step 1 |
+   | `GOOGLE_CLIENT_ID` | from step 2 |
+   | `GOOGLE_CLIENT_SECRET` | from step 2 |
+   | `ALLOWED_DOMAIN` | `yourfirm.com` |
+   | `NEXT_PUBLIC_ALLOWED_DOMAIN` | `yourfirm.com` |
+   | `APP_URL` | your Vercel address, no trailing slash |
+   | `CRON_SECRET` | a long random string (40+ characters) |
+   | `INITIAL_SYNC_DAYS` | `30` |
+| `NEXT_PUBLIC_APP_NAME` | `Kaarbon` (change here to rename the app) |
+
+4. Click **Deploy**. When it finishes, note the address (for example `https://kaarbon-yourfirm.vercel.app`).
+5. If that address differs from what you used, update `APP_URL` in Vercel, the redirect URI in Google (step 2.4) and the URLs in Supabase (step 3.2), then **Redeploy**.
+
+**Your own domain (optional):** Vercel → Project → Settings → Domains → add `app.yourfirm.com` and add the DNS record Vercel shows at your domain provider. Then update `APP_URL`, the Google redirect URI and the Supabase URLs to the new address and redeploy.
+
+## Step 5: Turn on background syncing
+
+Every 5 minutes the app fetches new mail, sends scheduled emails and returns snoozed emails to Triage. This runs through `/api/cron`.
+
+- **Vercel Pro plan:** nothing to do. `vercel.json` already schedules it every 5 minutes, and Vercel sends the `CRON_SECRET` automatically.
+- **Vercel Hobby (free) plan:** Hobby only allows daily cron jobs, so **delete `vercel.json`** before deploying. Then let Supabase call the app instead. In Supabase → SQL Editor, run (with your address and secret):
+  ```sql
+  create extension if not exists pg_cron;
+  create extension if not exists pg_net;
+  select cron.schedule('kaarbon-tick', '*/5 * * * *', $$
+    select net.http_get(
+      url := 'https://APP_URL_HERE/api/cron',
+      headers := jsonb_build_object('Authorization', 'Bearer YOUR_CRON_SECRET'),
+      timeout_milliseconds := 60000
+    );
+  $$);
+  ```
+
+The **Sync now** button in Settings runs the same job on demand.
+
+## Step 6: First sign-in and connecting Gmail
+
+1. Open `APP_URL` and click **Sign in with Google** using **your** company account. You become the admin.
+2. Go to **Settings → Connect a Gmail mailbox**. Google asks you to pick an account: choose the mailbox the team should share (for example `accounts@yourfirm.com` or Ma'am's mailbox) and allow access. The mailbox owner, or you as admin, needs to sign in as that mailbox.
+3. The last 30 days of mail are imported into **Triage**. Connect more mailboxes the same way.
+4. Ask team members to open `APP_URL` and sign in with their own company Google accounts. They appear in **Settings → Team**, where you can set their role (admin, partner, manager or associate). Only admins and partners can connect mailboxes or change roles.
+5. Go to **Contacts → Add contact** and add your clients **with their email addresses**. New emails from those addresses are linked to the client automatically.
+
+### If Workspace blocks the app
+
+If sign-in shows "This app is blocked" or "Access denied", go to **admin.google.com → Security → Access and data control → API controls → Manage third-party app access → Configure new app**, search for your OAuth Client ID and set it to **Trusted**.
+
+---
+
+## What the app does
+
+- **Triage** with folders: Triage, Later, Low priority, Scheduled, Sent, Cleared, Drafts. List and split views, filters (unread, high priority, needs reply, FYI, attachments, assigned to me, bookmarked), select-all and bulk actions.
+- **Email actions:** reply, reply to all, forward (sent from the real Gmail mailbox, threaded correctly), send and clear, send tomorrow 9:00, save draft, internal comments with @mentions, snooze, low priority, clear, mark unread, bookmark, add to My Week, notification setting, labels, assignment, linking to a client timeline, and attachment download. The **Original** button shows the HTML email in a safe sandbox.
+- **Live updates:** when a teammate assigns or clears an email, everyone's screen updates.
+- **Create work from an email:** pick a template (GST return, bookkeeping, TDS, ITR, audit). The checklist is added and the email is linked to the work.
+- **Work board:** columns from Planned to Completed, drag and drop, checklists, recurring jobs (completing a monthly job creates next month's).
+- **Contacts:** people and organizations, each client's emails, work and timeline.
+- **My week:** your work due in the next 7 days and the emails you planned.
+
+### Not included yet (good next steps)
+
+- Two-way Gmail state: clearing or reading an email in Kaarbon does not archive it or mark it read in Gmail.
+- Attaching files when replying.
+- AI summaries and suggested replies (can be added with the Claude API).
+- Client portal for document uploads, and WhatsApp reminders.
+- Time tracking and billing (removed on request).
+
+## Run it on your own computer (optional)
+
+```bash
+npm install
+cp .env.example .env.local     # then fill in the values, with APP_URL=http://localhost:3000
+npm run dev                    # opens on http://localhost:3000
+```
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| "This Google account is not part of the firm" | The email is not on `allowed_domain`, or step 1.3 was skipped. Check `select * from app_settings;` |
+| `redirect_uri_mismatch` from Google | The redirect URI in Google Cloud must match exactly: `APP_URL/api/gmail/callback` and `https://YOUR-PROJECT.supabase.co/auth/v1/callback` |
+| "Google did not grant offline access" | Open https://myaccount.google.com/permissions with that mailbox, remove Kaarbon, then connect again |
+| No new emails arriving | Settings shows the last sync time and any error. Click **Sync now**. Check step 5 is set up |
+| Sync times out on a large mailbox | Set `INITIAL_SYNC_DAYS` to 7 and reconnect. The next runs only fetch new mail |
+| Someone signed in before the domain was set | Delete them in Supabase → Authentication → Users and ask them to sign in again |
+
+## Security notes
+
+- Mailbox access tokens are stored in a table that only the server can read. The browser never sees them.
+- Every table has row-level security: only signed-in team members on your domain can read or change data.
+- Keep `SUPABASE_SERVICE_ROLE_KEY`, `GOOGLE_CLIENT_SECRET` and `CRON_SECRET` secret. If one leaks, rotate it in Supabase, Google or Vercel and redeploy.
+- To disconnect a mailbox, remove the app at https://myaccount.google.com/permissions for that mailbox and delete its row in **Supabase → Table editor → mailboxes**.
