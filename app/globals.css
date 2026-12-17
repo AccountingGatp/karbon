@@ -496,3 +496,17 @@ tbody tr:hover td{background:#f8fafc}
 .side nav .navlink.gname{font-weight:600}
 @media(min-width:761px){.shell.col .sb-search,.shell.col .sb-list,.shell.col .sb-sub{display:none}}
 @media(max-width:760px){.sb-list{max-height:none}}
+
+/* Direct group members, with compact names and exact inbox counts. */
+.sb-members{margin:2px 4px 5px 23px;padding-left:7px;border-left:1px solid var(--ln);min-width:0}
+.sb-members-heading{display:flex;align-items:center;justify-content:space-between;padding:3px 7px 3px 5px;gap:6px;font-size:11px;color:var(--mu)}
+.sb-members-heading a{font-weight:600;text-decoration:none;font-size:11px}
+.sb-members-heading a:hover{text-decoration:underline}
+.side nav .navlink.sb-member{display:flex;gap:7px;align-items:center;min-height:34px;padding:4px 7px 4px 5px;font-size:13px}
+.sb-member .av2{width:22px;height:22px;min-width:22px;font-size:10px;flex:none}
+.sb-member-text{display:flex;flex:1;flex-direction:column;min-width:0;line-height:1.35}
+.sb-member-text .lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb-member-text small{font-size:10px;color:var(--mu)}
+.sb-member .cnt{flex:none;font-variant-numeric:tabular-nums;font-size:12px}
+.sb-members .sb-none{padding:5px 6px;font-size:12px}
+.sb-group-retry{font-size:12px;min-height:30px;margin:4px 8px}

@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { sb } from '@/lib/supabase/client';
@@ -8,6 +9,7 @@ import ThreadPane, { destFolder, moveThreads, snoozeUntil } from '@/components/T
 import { decodeEntities } from '@/lib/text';
 import { buildScope, inScope, mergeRows, nextSelection, scopeKey, type Scope } from '@/lib/thread-list';
 import { prefetchThread } from '@/lib/thread-cache';
+import { groupSelection } from '@/lib/triage-groups';
 
 const FILTERS: Record<string, [string, (t: any, me: any) => boolean]> = {
   all: ['All', () => true],
@@ -42,16 +44,20 @@ function Triage() {
   const g = sp.get('cl');
   const mbp = sp.get('mb');
   const grp = sp.get('grp');
+  const member = sp.get('member');
   const { me, toast, refreshCounts, q, mailboxes, mailboxesReady: boxesReady, clientGroups, groupsReady } = useApp();
   const mailboxesReady = boxesReady && (!grp || groupsReady);
-  const groupClientIds = useMemo(() => (grp ? clientGroups.find((x: any) => x.id === grp)?.clientIds || [] : null), [grp, clientGroups]);
-
-  const built = useMemo(() => buildScope(mailboxes, f, grp ? null : g, mbp, groupClientIds), [mailboxes, f, g, mbp, grp, groupClientIds]);
+  const selectedGroup = useMemo(() => groupSelection(clientGroups, grp, member), [grp, member, clientGroups]);
+  const built = useMemo(() => buildScope(mailboxes, f, grp ? null : g, mbp,
+    grp ? selectedGroup.clientIds : null, grp ? selectedGroup.emails : null,
+    grp ? {groupId:grp, memberId:member} : undefined), [mailboxes, f, g, mbp, grp, member, selectedGroup]);
   const key = scopeKey(built);
   const scope: Scope = useMemo(() => built, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   const mailboxIds = scope.mailboxIds;
   const idsKey = Array.from(mailboxIds).sort().join(',');
   const scopeRef = useRef(scope); scopeRef.current = scope;
+  const keyRef = useRef(key); keyRef.current = key;
+  const loadSequence = useRef(0);
 
   const [rows, setRows] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
@@ -64,8 +70,11 @@ function Triage() {
   const rowsRef = useRef<any[]>([]); rowsRef.current = rows;
 
   const query = useCallback((opts?: any) => {
-    let qy = sb().from('threads').select(SELECT, opts).in('mailbox_id', idsKey ? idsKey.split(',') : []);
-    if (scope.unsorted) qy = qy.is('client_id', null);
+    let qy = (scope.groupId
+      ? sb().rpc('triage_group_threads', { p_group_id: scope.groupId, p_member_id: scope.memberId || null }, opts).select(SELECT)
+      : sb().from('threads').select(SELECT, opts)).in('mailbox_id', idsKey ? idsKey.split(',') : []);
+    if (scope.groupId) { /* membership already filtered by the database */ }
+    else if (scope.unsorted) qy = qy.is('client_id', null);
     else if (scope.clientIds) {
       const ids = Array.from(scope.clientIds);
       const own = Array.from(scope.clientBoxIds || []);
@@ -81,18 +90,20 @@ function Triage() {
   // Full load only when the folder or mailbox scope changes; quiet reloads keep the list on screen.
   const load = useCallback(async (quiet = false) => {
     if (!mailboxesReady) return;
+    const sequence = ++loadSequence.current;
     if (!idsKey) { setRows([]); setTotal(0); setLoading(false); return; }
     if (!quiet) setLoading(true);
     const size = Math.max(PAGE, quiet ? rowsRef.current.length : 0);
     const { data, error, count } = await query({ count: 'exact' }).range(0, size - 1);
+    if (sequence !== loadSequence.current || keyRef.current !== key) return;
     if (error) { toast('Could not load emails: ' + error.message); setLoading(false); return; }
     setRows(data || []);
     setTotal(count ?? (data || []).length);
     setLoading(false);
-  }, [mailboxesReady, idsKey, query, toast]);
+  }, [mailboxesReady, idsKey, query, toast, key]);
 
-  useEffect(() => { setChk([]); setRows([]); load(false); }, [load]);
-  useEffect(() => { setSel(pre); }, [pre, f, g, mbp, grp]);
+  useEffect(() => { setChk([]); setRows([]); setTotal(0); setMoreBusy(false); load(false); }, [load]);
+  useEffect(() => { setSel(pre); }, [pre, f, g, mbp, grp, member]);
   const [sorting, setSorting] = useState(false);
   const sortNow = async () => {
     setSorting(true);
@@ -107,6 +118,7 @@ function Triage() {
     setMoreBusy(true);
     const from = rowsRef.current.length;
     const { data, error } = await query().range(from, from + PAGE - 1);
+    if (keyRef.current !== key) return;
     setMoreBusy(false);
     if (error) return toast('Could not load more: ' + error.message);
     setRows(rs => mergeRows(rs, data || [], scopeRef.current));
@@ -118,6 +130,7 @@ function Triage() {
     const pending = new Set<string>();
     const removed = new Set<string>();
     let timer: any;
+    let alive = true;
     const flush = async () => {
       const ids = Array.from(pending); pending.clear();
       const gone = Array.from(removed); removed.clear();
@@ -128,6 +141,7 @@ function Triage() {
         const got = new Set(fresh.map(r => r.id));
         ids.forEach(id => { if (!got.has(id)) gone.push(id); });
       }
+      if (!alive || keyRef.current !== key) return;
       setRows(rs => {
         const before = new Set(rs.map(r => r.id));
         const next = mergeRows(rs, fresh, scopeRef.current, gone);
@@ -154,8 +168,8 @@ function Triage() {
     const onFocus = () => load(true);
     window.addEventListener('focus', onFocus);
     const iv = setInterval(() => { if (document.visibilityState === 'visible') load(true); }, 120000);
-    return () => { clearTimeout(timer); sb().removeChannel(ch); window.removeEventListener('focus', onFocus); clearInterval(iv); };
-  }, [mailboxesReady, load]);
+    return () => { alive = false; clearTimeout(timer); sb().removeChannel(ch); window.removeEventListener('focus', onFocus); clearInterval(iv); };
+  }, [mailboxesReady, load, key]);
 
   const all = useMemo(() => rows.filter(t => {
     if (!q) return true;
@@ -272,7 +286,7 @@ function Triage() {
           {loading && !rows.length ? <SkeletonRows /> : noMailbox ? (
             <div className="empty"><div><p style={{ fontSize: 16, margin: '0 0 6px' }}>No mailbox is switched on here</p><p className="kb">An admin can turn mailboxes on in Settings → Mailboxes.</p></div></div>
           ) : list.length === 0 ? (
-            <div className="empty">{grp && !groupClientIds?.length ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>This group has no clients yet</p><p className="kb">Add clients to it in Contacts → Client groups.</p></div> : scope.unsorted && f === 'inbox' ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>Everything is sorted</p><p className="kb">New mail from unknown senders will appear here.</p></div> : f === 'inbox' ? 'Triage is clear.' : 'Nothing here.'}</div>
+            <div className="empty">{grp && !selectedGroup.selected.length ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>{member ? 'This group member is no longer available' : 'This group has no members yet'}</p><p className="kb"><Link href={`/contacts?t=groups&g=${grp}`}>Manage group members</Link></p></div> : grp ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>No matching emails in this folder</p><p className="kb">{selectedGroup.selected.every(m => !m.email && !m.client_id) ? 'Add an email address to a member in Contacts.' : 'Emails sent by or to group members appear here automatically.'}</p></div> : scope.unsorted && f === 'inbox' ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>Everything is sorted</p><p className="kb">New mail from unknown senders will appear here.</p></div> : f === 'inbox' ? 'Triage is clear.' : 'Nothing here.'}</div>
           ) : (
             <>
               {list.map(t => {

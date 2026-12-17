@@ -85,13 +85,13 @@ function Contacts(){
   const effectiveSearch=debouncedSearch.trim()||q.trim();
   const baseQuery=activeSegment?.search_text||'';
   const selection=Object.values(selected);
-  const reload=()=>setRevision(v=>v+1);
+  const reload=()=>{setRevision(v=>v+1);window.dispatchEvent(new Event('kaarbon:groups-changed'))};
   const nav=(params:Record<string,string|undefined|null>)=>{
     const u=new URLSearchParams();
     Object.entries(params).forEach(([k,v])=>{if(v)u.set(k,v)});
     router.push('/contacts'+(u.size?'?'+u.toString():''));
   };
-  const setTab=(t:keyof typeof TABS)=>nav({t:t==='my'?undefined:t});
+  const setTab=(t:keyof typeof TABS)=>nav({t:t==='my'?undefined:t,assignGroup:['my','people','orgs'].includes(t)?assignGroupId:null});
   const addModal=(m:Modal)=>{setModalError('');setModal(m)};
   const closeModal=()=>{if(!saving){setModal(null);setModalError('')}};
   const reset=()=>{setPage(1);setSelected({});tableRef.current?.scrollTo({top:0})};
@@ -329,7 +329,7 @@ function Contacts(){
         {(gid||sid||categoryRoute)&&<div className="directory-subheading">
           <button onClick={()=>setTab(tab==='groups'?'groups':'segments')}>← {tab==='groups'?'All groups':'All segments'}</button>
           <strong>{activeGroup?.name||activeSegment?.name||categoryLabel(categoryRoute)}</strong>
-          {activeGroup&&<><Link className="directory-text-link" href={'/triage?f=inbox&grp='+activeGroup.id}>Open emails in Triage</Link><button onClick={()=>editGroup(activeGroup)}>Edit group</button><button className="pri" onClick={()=>nav({assignGroup:activeGroup.id})}>+ Add members</button></>}
+          {activeGroup&&<><Link className="directory-text-link" href={'/triage?f=inbox&grp='+activeGroup.id}>Open emails in Triage</Link><button onClick={()=>editGroup(activeGroup)}>Edit group</button><button className="pri" onClick={()=>nav({t:'people',assignGroup:activeGroup.id})}>+ Add members</button></>}
           {activeSegment&&<button onClick={()=>editSegment(activeSegment)}>Edit segment</button>}
         </div>}
         {tab==='groups'&&gid&&metaReady&&!activeGroup?<div className="err">This group no longer exists. <button onClick={()=>setTab('groups')}>Return to groups</button></div>:
