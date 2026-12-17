@@ -84,6 +84,7 @@ Do this while signed in with your **Workspace admin** account.
    | `CRON_SECRET` | a long random string (40+ characters) |
    | `INITIAL_SYNC_DAYS` | `30` |
 | `NEXT_PUBLIC_APP_NAME` | `Kaarbon` (change here to rename the app) |
+| `NEXT_PUBLIC_FIRM_NAME` | `Gatp Solutions` (shown on the sign-in page) |
 
 4. Click **Deploy**. When it finishes, note the address (for example `https://kaarbon-yourfirm.vercel.app`).
 5. If that address differs from what you used, update `APP_URL` in Vercel, the redirect URI in Google (step 2.4) and the URLs in Supabase (step 3.2), then **Redeploy**.

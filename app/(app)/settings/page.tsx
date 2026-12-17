@@ -50,7 +50,7 @@ function Settings() {
 
   return (
     <>
-      <div className="top"><div><h2>Settings</h2><p className="mu">Mailboxes and team</p></div></div>
+      <div className="top"><div><p className="mu">Connected mailboxes and your team</p></div></div>
       {sp.get('connected') && <div className="ok">Connected {sp.get('connected')}. Recent emails are queued for import into Triage. Import runs in small batches automatically.</div>}
       {sp.get('error') && <div className="err">{ERR[sp.get('error')!] || 'Something went wrong.'}</div>}
 

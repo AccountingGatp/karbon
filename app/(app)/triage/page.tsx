@@ -103,8 +103,7 @@ function Triage() {
   return (
     <div className="tg">
       <div className="tgh">
-        <h2>{FOLDERS[f] || 'Triage'}</h2>
-        <select value={flt} onChange={e => { setFlt(e.target.value); setChk([]); }} aria-label="Filter conversations">
+        <select className="big" value={flt} onChange={e => { setFlt(e.target.value); setChk([]); }} aria-label="Filter conversations">
           {Object.entries(FILTERS).map(([k, [l, fn]]) => <option key={k} value={k}>{l} – {all.filter(t => fn(t, me)).length}</option>)}
         </select>
         <span className="sp" />

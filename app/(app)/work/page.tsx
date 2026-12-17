@@ -13,7 +13,9 @@ const addMonths = (s: string, m: number) => { const d = new Date(s + 'T00:00'); 
 
 function Work() {
   const { people, toast, q, me } = useApp();
-  const openId = useSearchParams().get('open');
+  const wsp = useSearchParams();
+  const openId = wsp.get('open');
+  const wantNew = wsp.get('new');
   const [items, setItems] = useState<any[]>([]);
   const [clients, setClients] = useState<any[]>([]);
   const [who, setWho] = useState('all');
@@ -21,6 +23,7 @@ function Work() {
   const [tasks, setTasks] = useState<any[]>([]);
   const [mails, setMails] = useState<any[]>([]);
   const [mk, setMk] = useState(false);
+  useEffect(() => { if (wantNew) setMk(true); }, [wantNew]);
   const [newTask, setNewTask] = useState('');
 
   const load = useCallback(async () => {
@@ -70,7 +73,7 @@ function Work() {
   return (
     <>
       <div className="top">
-        <div><h2>Work</h2><p className="mu">Drag cards between columns, or open one to update it.</p></div>
+        <div><p className="mu">Drag cards between columns, or open one to update it.</p></div>
         <div className="btns" style={{ alignItems: 'end' }}>
           <label style={{ width: 200 }}>Assignee<select value={who} onChange={e => setWho(e.target.value)}><option value="all">Everyone</option>{people.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select></label>
           <button className="pri" onClick={() => setMk(true)}>New work</button>
