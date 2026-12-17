@@ -71,3 +71,14 @@ test('sorting puts undated threads last and is stable', () => {
   const list = [T('b', null), T('a', '1'), T('c', '1')].sort(compareThreads);
   assert.deepEqual(list.map(r => r.id), ['a', 'c', 'b']);
 });
+
+test('client group view: mail of every client in the group, from any mailbox', () => {
+  const mbs = [{ id: 'own', client_id: 'b' }, { id: 'acct', client_id: null }];
+  const s = buildScope(mbs, 'inbox', null, null, ['a', 'b']);
+  assert.equal(inScope(T('1', '1', { mailbox_id: 'acct', client_id: 'a' }), s), true);
+  assert.equal(inScope(T('2', '1', { mailbox_id: 'own', client_id: null }), s), true);  // b's own mailbox
+  assert.equal(inScope(T('3', '1', { mailbox_id: 'acct', client_id: 'c' }), s), false);
+  const empty = buildScope(mbs, 'inbox', null, null, []);
+  assert.equal(inScope(T('4', '1', { mailbox_id: 'acct', client_id: 'a' }), empty), false);
+  assert.notEqual(scopeKey(s), scopeKey(empty));
+});

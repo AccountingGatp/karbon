@@ -6,15 +6,19 @@ export type ThreadRow = {
   last_message_at?: string | null; [key: string]: any;
 };
 
-// clientId: one client's mail (sorted to it, or in one of its own mailboxes).
+// clientIds: mail of one client or of a Contacts client group (sorted to one of
+// them, or arriving in one of their own mailboxes = clientBoxIds).
 // unsorted: mail not sorted to any client (mailboxIds then holds only unlinked mailboxes).
-export type Scope = { folder: string; mailboxIds: Set<string>; clientId?: string | null; clientBoxIds?: Set<string>; unsorted?: boolean };
+export type Scope = {
+  folder: string; mailboxIds: Set<string>; clientIds?: Set<string>; clientBoxIds?: Set<string>; unsorted?: boolean;
+  /** @deprecated use clientIds */ clientId?: string | null;
+};
 
 // Does a thread belong in the list the user is looking at?
 export function inScope(t: ThreadRow, s: Scope): boolean {
   if (!t || !s.mailboxIds.has(t.mailbox_id)) return false;
   if (s.unsorted && t.client_id) return false;
-  if (s.clientId && t.client_id !== s.clientId && !s.clientBoxIds?.has(t.mailbox_id)) return false;
+  if (s.clientIds && !(t.client_id && s.clientIds.has(t.client_id)) && !s.clientBoxIds?.has(t.mailbox_id)) return false;
   if (s.folder === 'sent') return !!t.has_outbound;
   if (s.folder === 'drafts') return !!(t.draft && t.draft.length);
   return t.folder === s.folder;
@@ -53,13 +57,18 @@ export function nextSelection(list: ThreadRow[], sel: string | null, ids: string
 
 type Box = { id: string; client_id?: string | null; sync_enabled?: boolean | null };
 
-// Build the view from the URL: a single mailbox (mb), one client (cl=<id>), unsorted mail (cl=none) or everything.
-export function buildScope(mailboxes: Box[], folder: string, cl?: string | null, mb?: string | null): Scope {
+// Build the view from the URL: a single mailbox (mb), one client (cl=<id>), a
+// Contacts client group (groupClientIds), unsorted mail (cl=none) or everything.
+export function buildScope(mailboxes: Box[], folder: string, cl?: string | null, mb?: string | null, groupClientIds?: string[] | null): Scope {
   const enabled = mailboxes.filter(m => m.sync_enabled !== false);
   if (mb) return { folder, mailboxIds: new Set(enabled.filter(m => m.id === mb).map(m => m.id)) };
   if (cl === 'none') return { folder, unsorted: true, mailboxIds: new Set(enabled.filter(m => !m.client_id).map(m => m.id)) };
   const all = new Set(enabled.map(m => m.id));
-  if (cl) return { folder, mailboxIds: all, clientId: cl, clientBoxIds: new Set(enabled.filter(m => m.client_id === cl).map(m => m.id)) };
+  const ids = groupClientIds ? groupClientIds : cl ? [cl] : null;
+  if (ids) {
+    const set = new Set(ids);
+    return { folder, mailboxIds: all, clientIds: set, clientId: ids.length === 1 ? ids[0] : null, clientBoxIds: new Set(enabled.filter(m => m.client_id && set.has(m.client_id)).map(m => m.id)) };
+  }
   return { folder, mailboxIds: all };
 }
 
@@ -69,4 +78,4 @@ export function scopeMailboxIds(mailboxes: Box[], clientId?: string | null, mail
 }
 
 export const scopeKey = (s: Scope) =>
-  [s.folder, Array.from(s.mailboxIds).sort().join(','), s.clientId || '', Array.from(s.clientBoxIds || []).sort().join(','), s.unsorted ? 'u' : ''].join('|');
+  [s.folder, Array.from(s.mailboxIds).sort().join(','), s.clientIds ? 'c:' + Array.from(s.clientIds).sort().join(',') : '', Array.from(s.clientBoxIds || []).sort().join(','), s.unsorted ? 'u' : ''].join('|');

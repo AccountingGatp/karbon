@@ -485,3 +485,14 @@ tbody tr:hover td{background:#f8fafc}
 .rule{display:grid;gap:6px;margin-top:8px;padding:10px;border:1px dashed #bfdbfe;border-radius:8px;background:#f8fbff}
 .rule button{min-height:34px;font-size:13.5px;justify-content:flex-start;text-align:left;overflow-wrap:anywhere;height:auto;padding:6px 10px}
 .cmb-sub{font-size:14px;font-weight:600;color:var(--ink);margin:6px 0 8px}
+/* Sidebar: client search, groups and a tidy scrolling list */
+.sb-search{display:flex;align-items:center;gap:6px;margin:2px 6px 6px;padding:0 8px;border:1px solid var(--ln);border-radius:8px;background:#fff;color:var(--mu)}
+.sb-search:focus-within{border-color:var(--ring);box-shadow:0 0 0 3px rgba(37,99,235,.15)}
+.sb-search input{border:0;background:none;min-height:34px;padding:0;font-size:14px;outline:0;box-shadow:none!important}
+.sb-search button{border:0;background:none;min-height:28px;width:24px;padding:0;color:var(--mu);font-size:18px;line-height:1}
+.sb-list{max-height:min(46vh,420px);overflow-y:auto;overscroll-behavior:contain;margin:0 0 2px;padding-right:2px;scrollbar-width:thin;flex:none}
+.sb-sub{font-size:12px;color:#94a3b8;padding:6px 12px 2px 14px}
+.sb-none{font-size:13px;color:var(--mu);padding:4px 12px 6px 48px}
+.side nav .navlink.gname{font-weight:600}
+@media(min-width:761px){.shell.col .sb-search,.shell.col .sb-list,.shell.col .sb-sub{display:none}}
+@media(max-width:760px){.sb-list{max-height:none}}

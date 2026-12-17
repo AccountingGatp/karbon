@@ -329,7 +329,7 @@ function Contacts(){
         {(gid||sid||categoryRoute)&&<div className="directory-subheading">
           <button onClick={()=>setTab(tab==='groups'?'groups':'segments')}>← {tab==='groups'?'All groups':'All segments'}</button>
           <strong>{activeGroup?.name||activeSegment?.name||categoryLabel(categoryRoute)}</strong>
-          {activeGroup&&<><button onClick={()=>editGroup(activeGroup)}>Edit group</button><button className="pri" onClick={()=>nav({assignGroup:activeGroup.id})}>+ Add members</button></>}
+          {activeGroup&&<><Link className="directory-text-link" href={'/triage?f=inbox&grp='+activeGroup.id}>Open emails in Triage</Link><button onClick={()=>editGroup(activeGroup)}>Edit group</button><button className="pri" onClick={()=>nav({assignGroup:activeGroup.id})}>+ Add members</button></>}
           {activeSegment&&<button onClick={()=>editSegment(activeSegment)}>Edit segment</button>}
         </div>}
         {tab==='groups'&&gid&&metaReady&&!activeGroup?<div className="err">This group no longer exists. <button onClick={()=>setTab('groups')}>Return to groups</button></div>:

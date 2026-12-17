@@ -58,3 +58,5 @@ The Triage list updates in place: realtime changes are batched, re-read by id an
 ### Sorting shared mailboxes into clients
 
 Apply `supabase/migrations/20261217140000_client_sorting.sql`. It adds `clients.email_domains`, the `sort_unsorted_threads(p_client)` function and per-client and unsorted counts in `folder_counts()`. The sync matches each new conversation to a client by a person in Contacts, the client's email address, or the client's domains (`lib/sync.ts`, `matchClient`); automated mail goes to Low priority unless `AUTO_LOW_PRIORITY=false`. Triage supports `?cl=<client id>` and `?cl=none` (Unsorted) views (`lib/thread-list.ts`, `buildScope`).
+
+Client groups from Contacts (`client_groups` / `client_group_members`) also appear in the sidebar. Triage `?grp=<group id>` shows the mail of every client in the group (`buildScope` with `groupClientIds`). No migration is needed for this.

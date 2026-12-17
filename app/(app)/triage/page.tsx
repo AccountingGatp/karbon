@@ -41,9 +41,12 @@ function Triage() {
   const pre = sp.get('id');
   const g = sp.get('cl');
   const mbp = sp.get('mb');
-  const { me, toast, refreshCounts, q, mailboxes, mailboxesReady } = useApp();
+  const grp = sp.get('grp');
+  const { me, toast, refreshCounts, q, mailboxes, mailboxesReady: boxesReady, clientGroups, groupsReady } = useApp();
+  const mailboxesReady = boxesReady && (!grp || groupsReady);
+  const groupClientIds = useMemo(() => (grp ? clientGroups.find((x: any) => x.id === grp)?.clientIds || [] : null), [grp, clientGroups]);
 
-  const built = useMemo(() => buildScope(mailboxes, f, g, mbp), [mailboxes, f, g, mbp]);
+  const built = useMemo(() => buildScope(mailboxes, f, grp ? null : g, mbp, groupClientIds), [mailboxes, f, g, mbp, grp, groupClientIds]);
   const key = scopeKey(built);
   const scope: Scope = useMemo(() => built, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   const mailboxIds = scope.mailboxIds;
@@ -63,9 +66,11 @@ function Triage() {
   const query = useCallback((opts?: any) => {
     let qy = sb().from('threads').select(SELECT, opts).in('mailbox_id', idsKey ? idsKey.split(',') : []);
     if (scope.unsorted) qy = qy.is('client_id', null);
-    else if (scope.clientId) {
+    else if (scope.clientIds) {
+      const ids = Array.from(scope.clientIds);
       const own = Array.from(scope.clientBoxIds || []);
-      qy = own.length ? qy.or(`client_id.eq.${scope.clientId},mailbox_id.in.(${own.join(',')})`) : qy.eq('client_id', scope.clientId);
+      const parts = [ids.length ? `client_id.in.(${ids.join(',')})` : '', own.length ? `mailbox_id.in.(${own.join(',')})` : ''].filter(Boolean);
+      qy = parts.length ? qy.or(parts.join(',')) : qy.eq('id', '00000000-0000-0000-0000-000000000000'); // empty group: nothing to show
     }
     if (f === 'sent') qy = qy.eq('has_outbound', true);
     else if (f === 'drafts') qy = qy.neq('draft', '');
@@ -87,7 +92,7 @@ function Triage() {
   }, [mailboxesReady, idsKey, query, toast]);
 
   useEffect(() => { setChk([]); setRows([]); load(false); }, [load]);
-  useEffect(() => { setSel(pre); }, [pre, f, g, mbp]);
+  useEffect(() => { setSel(pre); }, [pre, f, g, mbp, grp]);
   const [sorting, setSorting] = useState(false);
   const sortNow = async () => {
     setSorting(true);
@@ -267,7 +272,7 @@ function Triage() {
           {loading && !rows.length ? <SkeletonRows /> : noMailbox ? (
             <div className="empty"><div><p style={{ fontSize: 16, margin: '0 0 6px' }}>No mailbox is switched on here</p><p className="kb">An admin can turn mailboxes on in Settings → Mailboxes.</p></div></div>
           ) : list.length === 0 ? (
-            <div className="empty">{scope.unsorted && f === 'inbox' ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>Everything is sorted</p><p className="kb">New mail from unknown senders will appear here.</p></div> : f === 'inbox' ? 'Triage is clear.' : 'Nothing here.'}</div>
+            <div className="empty">{grp && !groupClientIds?.length ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>This group has no clients yet</p><p className="kb">Add clients to it in Contacts → Client groups.</p></div> : scope.unsorted && f === 'inbox' ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>Everything is sorted</p><p className="kb">New mail from unknown senders will appear here.</p></div> : f === 'inbox' ? 'Triage is clear.' : 'Nothing here.'}</div>
           ) : (
             <>
               {list.map(t => {
@@ -282,7 +287,7 @@ function Triage() {
                         <span className="tm">{f === 'later' && t.snooze_until ? 'Returns ' + fut(t.snooze_until) : t.last_message_at ? rel(t.last_message_at) : ''}</span></div>
                       <div className="r2">{t.subject}</div>
                       <div className="r3"><span className="sn">{f === 'drafts' ? 'Draft: ' + t.draft : decodeEntities(t.snippet)}</span>
-                        {!scope.clientId && t.clients?.name ? <span className="chip cl" title="Client">{t.clients.name}</span>
+                        {(!scope.clientIds || scope.clientIds.size > 1) && t.clients?.name ? <span className="chip cl" title="Client">{t.clients.name}</span>
                           : showMailboxTag && mbx && <span className="chip mbx" title={mbx.email}>{mbx.label || mbx.email.split('@')[0]}</span>}
                         {t.pinned && <Ic k="book" />}{t.has_attachments && <Ic k="clip" />}{t.labels?.[0] && <LabelChip l={t.labels[0]} />}</div>
                     </div>
