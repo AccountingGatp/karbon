@@ -1,7 +1,8 @@
 import { supabaseAdmin } from './supabase/server';
 import { gmailFor, hdr, htmlToText, parseAddr, parseList, walk } from './gmail';
 import { decodeEntities, looksAutomated } from './text';
-import { domainOf, PUBLIC_DOMAINS } from './domains';
+import { domainOf, mailboxDomains, PUBLIC_DOMAINS } from './domains';
+import { forwardedFromClient } from './forward';
 import { deliver } from './send';
 import { errorStatus, getInitialDays, LIVE_PAGE_SIZE, runMailboxBatch, type SyncResult } from './sync-engine';
 import { acquireSyncLease, releaseSyncLease, loadSyncState, saveSyncState, readSetting, writeSetting } from './sync-store';
@@ -20,20 +21,24 @@ async function matchClient(db: DB, email?: string) {
   if (clientsError) throw clientsError;
   if (k?.[0]?.id) return k[0].id;
   const d = domainOf(e);
-  if (!d || PUBLIC_DOMAINS.has(d)) return null;
+  if (!d || PUBLIC_DOMAINS.has(d) || mailboxDomains().includes(d)) return null; // the firm's own domain never names a client
   const { data: byDomain, error: domainError } = await db.from('clients').select('id').contains('email_domains', [d]).order('name').limit(1);
   if (domainError) { if (domainError.code === '42703') return null; throw domainError; } // before the client-sorting migration
   return byDomain?.[0]?.id || null;
 }
+
+// Before the 20261217180000 migration the new columns do not exist yet: keep syncing without them.
+export const missingColumn = (e: any) => e && (e.code === '42703' || e.code === 'PGRST204' || /column .* does not exist|Could not find the '.*' column/i.test(e.message || ''));
 
 // Newsletters, alerts and no-reply mail skip Triage (set AUTO_LOW_PRIORITY=false to keep them in Triage).
 const autoLow = () => (process.env.AUTO_LOW_PRIORITY || 'true').toLowerCase() !== 'false';
 
 // Recompute the summary fields on a thread from its messages.
 export async function refreshThread(db: DB, id: string, opts: { inbound?: boolean; strict?: boolean } = {}) {
-  const { data: ms, error: messagesError } = await db.from('messages')
-    .select('from_name,from_email,is_outbound,sent_at,snippet,body_text,attachments,status')
-    .eq('thread_id', id).order('sent_at');
+  const cols = 'from_name,from_email,is_outbound,sent_at,snippet,body_text,attachments,status';
+  const read = (c: string) => db.from('messages').select(c).eq('thread_id', id).order('sent_at') as any;
+  let { data: ms, error: messagesError }: { data: any[] | null; error: any } = await read(cols + ',fwd_from_email,fwd_from_name');
+  if (messagesError && missingColumn(messagesError)) ({ data: ms, error: messagesError } = await read(cols));
   if (opts.strict && messagesError) throw messagesError;
   if (!ms?.length) return;
   const sent = ms.filter(x => x.status !== 'scheduled');
@@ -44,7 +49,9 @@ export async function refreshThread(db: DB, id: string, opts: { inbound?: boolea
     message_count: sent.length,
     has_attachments: ms.some(x => (x.attachments || []).length),
     has_outbound: ms.some(x => x.is_outbound && x.status === 'sent'),
-    participants: Array.from(new Set(ms.map(x => (x.is_outbound ? 'Me' : x.from_name || x.from_email))))
+    participants: Array.from(new Set(ms.map((x: any) => (x.is_outbound ? 'Me'
+      : x.fwd_from_email ? `${x.fwd_from_name || x.fwd_from_email} via ${String(x.from_name || x.from_email).split(' ')[0]}`
+      : x.from_name || x.from_email))))
   };
   if (opts.inbound) {
     upd.unread = true;
@@ -54,6 +61,27 @@ export async function refreshThread(db: DB, id: string, opts: { inbound?: boolea
   }
   const { error: updateError } = await db.from('threads').update(upd).eq('id', id);
   if (opts.strict && updateError) throw updateError;
+}
+
+// Message-IDs from In-Reply-To / References headers.
+export const refIds = (...hs: (string | undefined | null)[]) =>
+  Array.from(new Set(hs.join(' ').match(/<[^<>\s]+>/g) || [])).slice(-20);
+
+async function linkedThread(db: DB, mb: any, inReplyTo?: string, references?: string) {
+  const ids = refIds(inReplyTo, references);
+  if (!ids.length) return null;
+  const { data } = await db.from('messages').select('thread_id, threads!inner(*)')
+    .in('rfc_message_id', ids).eq('is_outbound', true).ilike('from_email', mb.email).neq('threads.mailbox_id', mb.id).limit(1);
+  return (data?.[0] as any)?.threads || null;
+}
+
+async function alreadyShown(db: DB, mb: any, rfcId: string) {
+  const { data } = await db.from('messages').select('thread_id, threads!inner(mailbox_id)').eq('rfc_message_id', rfcId).neq('threads.mailbox_id', mb.id).limit(5);
+  for (const row of (data || []) as any[]) {
+    const { data: box } = await db.from('mailboxes').select('sync_enabled').eq('id', row.threads.mailbox_id).maybeSingle();
+    if (box && box.sync_enabled !== false) return true;
+  }
+  return false;
 }
 
 export async function importMessage(gmail: any, mb: any, id: string) {
@@ -75,14 +103,24 @@ export async function importMessage(gmail: any, mb: any, id: string) {
   const sentAt = new Date(Number(m.internalDate) || Date.now()).toISOString();
   const subject = hdr(m, 'Subject') || '(no subject)';
   const to = parseList(hdr(m, 'To'));
+  const rfcId = hdr(m, 'Message-ID') || hdr(m, 'Message-Id');
+  // A teammate forwarded a client's email: the client is the real sender.
+  const fwd = outbound ? null : forwardedFromClient({ fromEmail: from.email, subject, text, internal: [...mailboxDomains(), domainOf(mb.email)] });
+  const who = fwd?.email || from.email;
 
   let { data: th, error: lookupError } = await db.from('threads').select('*').eq('mailbox_id', mb.id).eq('gmail_thread_id', m.threadId).maybeSingle();
   if (lookupError) throw lookupError;
   const automated = !outbound && looksAutomated(from.email, {
     listUnsubscribe: hdr(m, 'List-Unsubscribe'), precedence: hdr(m, 'Precedence'), autoSubmitted: hdr(m, 'Auto-Submitted')
   });
+  // The client replied to an email we sent from this mailbox on another mailbox's
+  // conversation (e.g. replied as nikhar@ on an accounting@ email): keep it there.
+  if (!th) th = await linkedThread(db, mb, hdr(m, 'In-Reply-To'), hdr(m, 'References'));
+  // The very same email already arrived in another switched-on mailbox (the client
+  // wrote to accounting@ and nikhar@ together): show it once, not twice.
+  if (!th && rfcId && await alreadyShown(db, mb, rfcId)) return false;
   if (!th) {
-    const client_id = await matchClient(db, outbound ? to[0] : from.email);
+    const client_id = await matchClient(db, outbound ? to[0] : who);
     const ins = await db.from('threads').insert({
       mailbox_id: mb.id, gmail_thread_id: m.threadId, subject, client_id,
       folder: outbound ? 'cleared' : automated && autoLow() ? 'low' : 'inbox', unread: !outbound, last_message_at: sentAt,
@@ -100,16 +138,28 @@ export async function importMessage(gmail: any, mb: any, id: string) {
 
   // A reply from a known sender sorts an earlier unsorted conversation.
   if (!th.client_id && !outbound) {
-    const cid = await matchClient(db, from.email);
+    const cid = await matchClient(db, who);
     if (cid) { const { error: sortError } = await db.from('threads').update({ client_id: cid }).eq('id', th.id).is('client_id', null); if (sortError) throw sortError; th.client_id = cid; }
   }
 
-  const { error } = await db.from('messages').insert({
+  // The same email already on this conversation (e.g. a copy of our own reply that
+  // was cc'd to this mailbox): do not show it twice.
+  if (rfcId) {
+    const { data: dup } = await db.from('messages').select('id').eq('thread_id', th.id).eq('rfc_message_id', rfcId).limit(1);
+    if (dup?.length) return false;
+  }
+  const row: any = {
     thread_id: th.id, gmail_message_id: id, from_name: from.name, from_email: from.email,
     to_emails: to, cc_emails: parseList(hdr(m, 'Cc')), sent_at: sentAt,
     body_text: text, body_html: body.html || null, snippet: decodeEntities(m.snippet),
-    rfc_message_id: hdr(m, 'Message-ID') || hdr(m, 'Message-Id'), is_outbound: outbound, attachments: body.att
-  });
+    rfc_message_id: rfcId, is_outbound: outbound, attachments: body.att,
+    ...(fwd ? { fwd_from_email: fwd.email, fwd_from_name: fwd.name } : {})
+  };
+  let { error } = await db.from('messages').insert(row);
+  if (error && fwd && missingColumn(error)) {
+    delete row.fwd_from_email; delete row.fwd_from_name;
+    ({ error } = await db.from('messages').insert(row));
+  }
   if (error) {
     if (error.code === '23505') { await refreshThread(db, th.id, { strict: true }); return false; }
     throw error;

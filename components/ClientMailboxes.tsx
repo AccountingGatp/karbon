@@ -29,6 +29,7 @@ export default function ClientMailboxes({ clientId, clientName, domains: initial
     e.preventDefault();
     const d = cleanClientDomain(newDomain);
     if (!d) return toast('Enter a company domain such as eldersberg.com (free providers like gmail.com can\u2019t be used; add the person instead).');
+    if (mailboxes.some((m: any) => String(m.email).toLowerCase().endsWith('@' + d))) return toast(`@${d} is your firm\u2019s own domain, so it can\u2019t be used to sort mail to a client.`);
     if (domains.includes(d)) return toast(`${d} is already added.`);
     setNewDomain('');
     saveDomains([...domains, d], `Emails from @${d} now go to ${clientName}.`);

@@ -1,13 +1,13 @@
 'use client';
 import Link from 'next/link';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { sb } from '@/lib/supabase/client';
 import { useApp } from '@/components/Shell';
 import { Av, Ic, LabelChip, fut, rel } from '@/components/icons';
 import ThreadPane, { destFolder, moveThreads, snoozeUntil } from '@/components/ThreadPane';
 import { decodeEntities } from '@/lib/text';
-import { buildScope, inScope, mergeRows, nextSelection, scopeKey, type Scope } from '@/lib/thread-list';
+import { assigneeFilter, buildScope, inScope, mergeRows, nextSelection, scopeKey, withAssignee, type Scope } from '@/lib/thread-list';
 import { prefetchThread } from '@/lib/thread-cache';
 import { groupSelection } from '@/lib/triage-groups';
 
@@ -18,7 +18,6 @@ const FILTERS: Record<string, [string, (t: any, me: any) => boolean]> = {
   reply: ['Needs reply', t => t.labels?.includes('Needs reply')],
   fyi: ['FYI', t => t.labels?.includes('FYI')],
   att: ['Has attachments', t => t.has_attachments],
-  mine: ['Assigned to me', (t, me) => t.assignee === me?.id],
   pin: ['Bookmarked', t => t.pinned]
 };
 const SELECT = '*, clients(id,name), work_items(id,title)';
@@ -45,14 +44,18 @@ function Triage() {
   const mbp = sp.get('mb');
   const grp = sp.get('grp');
   const member = sp.get('member');
-  const { me, toast, refreshCounts, q, mailboxes, mailboxesReady: boxesReady, clientGroups, groupsReady } = useApp();
-  const mailboxesReady = boxesReady && (!grp || groupsReady);
+  const asParam = sp.get('as');
+  const router = useRouter();
+  const { me, people, toast, refreshCounts, q, mailboxes, mailboxesReady: boxesReady, clientGroups, groupsReady } = useApp();
+  const asg = assigneeFilter(asParam, me?.id);
+  const mailboxesReady = boxesReady && (!grp || groupsReady) && (asParam !== 'me' || !!me);
   const selectedGroup = useMemo(() => groupSelection(clientGroups, grp, member), [grp, member, clientGroups]);
   const built = useMemo(() => buildScope(mailboxes, f, grp ? null : g, mbp,
     grp ? selectedGroup.clientIds : null, grp ? selectedGroup.emails : null,
     grp ? {groupId:grp, memberId:member} : undefined), [mailboxes, f, g, mbp, grp, member, selectedGroup]);
-  const key = scopeKey(built);
-  const scope: Scope = useMemo(() => built, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  const builtAs = useMemo(() => withAssignee(built, asg), [built, asg]);
+  const key = scopeKey(builtAs);
+  const scope: Scope = useMemo(() => builtAs, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   const mailboxIds = scope.mailboxIds;
   const idsKey = Array.from(mailboxIds).sort().join(',');
   const scopeRef = useRef(scope); scopeRef.current = scope;
@@ -81,6 +84,7 @@ function Triage() {
       const parts = [ids.length ? `client_id.in.(${ids.join(',')})` : '', own.length ? `mailbox_id.in.(${own.join(',')})` : ''].filter(Boolean);
       qy = parts.length ? qy.or(parts.join(',')) : qy.eq('id', '00000000-0000-0000-0000-000000000000'); // empty group: nothing to show
     }
+    if (scope.assignee !== undefined) qy = scope.assignee === null ? qy.is('assignee', null) : qy.eq('assignee', scope.assignee);
     if (f === 'sent') qy = qy.eq('has_outbound', true);
     else if (f === 'drafts') qy = qy.neq('draft', '');
     else qy = qy.eq('folder', f);
@@ -103,7 +107,28 @@ function Triage() {
   }, [mailboxesReady, idsKey, query, toast, key]);
 
   useEffect(() => { setChk([]); setRows([]); setTotal(0); setMoreBusy(false); load(false); }, [load]);
-  useEffect(() => { setSel(pre); }, [pre, f, g, mbp, grp, member]);
+  useEffect(() => { setSel(pre); }, [pre, f, g, mbp, grp, member, asParam]);
+  const setAssigneeView = (v: string) => {
+    const u = new URLSearchParams(sp.toString());
+    if (v) u.set('as', v); else u.delete('as');
+    u.delete('id');
+    router.push('/triage?' + u.toString());
+  };
+  const pname = (id: string) => people.find((p: any) => p.id === id)?.full_name || 'Someone';
+  const bulkAssign = async (who: string) => {
+    const ids = chk;
+    const id = who === 'none' ? null : who;
+    const snapshot = rowsRef.current;
+    const changes = snapshot.filter(r => ids.includes(r.id)).map(r => ({ ...r, assignee: id, assigned_by: id ? me?.id : null, assigned_at: id ? new Date().toISOString() : null }));
+    if (sel && ids.includes(sel) && changes.some(r => !inScope(r, scopeRef.current))) setSel(nextSelection(list, sel, ids));
+    setRows(rs => mergeRows(rs, changes, scopeRef.current));
+    setChk([]);
+    const { error } = await sb().from('threads').update({ assignee: id }).in('id', ids);
+    if (error) { setRows(snapshot); return toast('Could not assign: ' + error.message); }
+    const lb = ids.length > 1 ? `${ids.length} conversations` : 'Conversation';
+    toast(id ? `${lb} assigned to ${id === me?.id ? 'you' : pname(id)}` : `${lb} unassigned`);
+    refreshCounts();
+  };
   const [sorting, setSorting] = useState(false);
   const sortNow = async () => {
     setSorting(true);
@@ -259,6 +284,12 @@ function Triage() {
         <select className="big" value={flt} onChange={e => { setFlt(e.target.value); setChk([]); }} aria-label="Filter conversations">
           {Object.entries(FILTERS).map(([k, [l, fn]]) => <option key={k} value={k}>{firstLoad ? l : `${l} – ${k === 'all' ? shownTotal : all.filter(t => fn(t, me)).length}`}</option>)}
         </select>
+        <select className="asv" value={asParam || ''} onChange={e => setAssigneeView(e.target.value)} aria-label="Show conversations assigned to">
+          <option value="">Assignee: anyone</option>
+          <option value="me">Assigned to me</option>
+          <option value="none">Unassigned</option>
+          {people.filter((p: any) => p.id !== me?.id).map((p: any) => <option key={p.id} value={p.id}>Assigned to {p.full_name || p.email}</option>)}
+        </select>
         <span className="sp" />
         {scope.unsorted && <button className="sortnow" onClick={sortNow} disabled={sorting}>{sorting ? 'Sorting…' : 'Sort into clients'}</button>}
         <div className="seg">
@@ -276,6 +307,12 @@ function Triage() {
             {f !== 'low' && <button onClick={() => bulk('low')}><Ic k="down" />Low priority</button>}
             {f !== 'inbox' && <button onClick={() => bulk('inbox')}><Ic k="inbox" />Move to Triage</button>}
             <button onClick={() => bulk('read')}>Mark read</button>
+            <select className="bas" value="" onChange={e => e.target.value && bulkAssign(e.target.value)} aria-label="Assign selected">
+              <option value="">Assign…</option>
+              {me && <option value={me.id}>Me</option>}
+              {people.filter((p: any) => p.id !== me?.id).map((p: any) => <option key={p.id} value={p.id}>{p.full_name || p.email}</option>)}
+              <option value="none">Unassign</option>
+            </select>
           </div>
         )}
         <span className="sp" />
@@ -286,7 +323,7 @@ function Triage() {
           {loading && !rows.length ? <SkeletonRows /> : noMailbox ? (
             <div className="empty"><div><p style={{ fontSize: 16, margin: '0 0 6px' }}>No mailbox is switched on here</p><p className="kb">An admin can turn mailboxes on in Settings → Mailboxes.</p></div></div>
           ) : list.length === 0 ? (
-            <div className="empty">{grp && !selectedGroup.selected.length ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>{member ? 'This group member is no longer available' : 'This group has no members yet'}</p><p className="kb"><Link href={`/contacts?t=groups&g=${grp}`}>Manage group members</Link></p></div> : grp ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>No matching emails in this folder</p><p className="kb">{selectedGroup.selected.every(m => !m.email && !m.client_id) ? 'Add an email address to a member in Contacts.' : 'Emails sent by or to group members appear here automatically.'}</p></div> : scope.unsorted && f === 'inbox' ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>Everything is sorted</p><p className="kb">New mail from unknown senders will appear here.</p></div> : f === 'inbox' ? 'Triage is clear.' : 'Nothing here.'}</div>
+            <div className="empty">{grp && !selectedGroup.selected.length ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>{member ? 'This group member is no longer available' : 'This group has no members yet'}</p><p className="kb"><Link href={`/contacts?t=groups&g=${grp}`}>Manage group members</Link></p></div> : grp ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>No matching emails in this folder</p><p className="kb">{selectedGroup.selected.every(m => !m.email && !m.client_id) ? 'Add an email address to a member in Contacts.' : 'Emails sent by or to group members appear here automatically.'}</p></div> : asParam === 'me' && f === 'inbox' ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>Nothing assigned to you</p><p className="kb">When someone assigns you an email, it shows up here.</p></div> : scope.unsorted && f === 'inbox' ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>Everything is sorted</p><p className="kb">New mail from unknown senders will appear here.</p></div> : f === 'inbox' ? 'Triage is clear.' : 'Nothing here.'}</div>
           ) : (
             <>
               {list.map(t => {
@@ -303,7 +340,8 @@ function Triage() {
                       <div className="r3"><span className="sn">{f === 'drafts' ? 'Draft: ' + t.draft : decodeEntities(t.snippet)}</span>
                         {(!scope.clientIds || scope.clientIds.size > 1) && t.clients?.name ? <span className="chip cl" title="Client">{t.clients.name}</span>
                           : showMailboxTag && mbx && <span className="chip mbx" title={mbx.email}>{mbx.label || mbx.email.split('@')[0]}</span>}
-                        {t.pinned && <Ic k="book" />}{t.has_attachments && <Ic k="clip" />}{t.labels?.[0] && <LabelChip l={t.labels[0]} />}</div>
+                        {t.pinned && <Ic k="book" />}{t.has_attachments && <Ic k="clip" />}{t.labels?.[0] && <LabelChip l={t.labels[0]} />}
+                        {t.assignee && <span className={'asn' + (t.assignee === me?.id ? ' me' : '')} title={'Assigned to ' + (t.assignee === me?.id ? 'you' : pname(t.assignee))}><Av name={pname(t.assignee)} /></span>}</div>
                     </div>
                   </div>
                 );

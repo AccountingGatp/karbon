@@ -12,6 +12,8 @@ export type ThreadRow = {
 export type Scope = {
   folder: string; mailboxIds: Set<string>; clientIds?: Set<string>; clientBoxIds?: Set<string>; unsorted?: boolean;
   participantEmails?: Set<string>; groupId?: string; memberId?: string | null;
+  /** Only conversations assigned to this person (null = unassigned). Undefined = anyone. */
+  assignee?: string | null;
   /** @deprecated use clientIds */ clientId?: string | null;
 };
 
@@ -19,6 +21,7 @@ export type Scope = {
 export function inScope(t: ThreadRow, s: Scope): boolean {
   if (!t || !s.mailboxIds.has(t.mailbox_id)) return false;
   if (s.unsorted && t.client_id) return false;
+  if (s.assignee !== undefined && (t.assignee || null) !== s.assignee) return false;
   if (s.clientIds || s.participantEmails) {
     const clientMatch = Boolean(t.client_id && s.clientIds?.has(t.client_id)) || Boolean(s.clientBoxIds?.has(t.mailbox_id));
     const personMatch = (t.participant_emails || []).some((email: string) => s.participantEmails?.has(email.trim().toLowerCase()));
@@ -80,10 +83,19 @@ export function buildScope(mailboxes: Box[], folder: string, cl?: string | null,
   return { folder, mailboxIds: all };
 }
 
+// ?as=me | <person id> | none  →  the assignee filter for a scope.
+export function assigneeFilter(as: string | null | undefined, meId?: string | null): string | null | undefined {
+  if (!as) return undefined;
+  if (as === 'none') return null;
+  if (as === 'me') return meId || '00000000-0000-0000-0000-000000000000';
+  return as;
+}
+export const withAssignee = (s: Scope, a: string | null | undefined): Scope => (a === undefined ? s : { ...s, assignee: a });
+
 // Kept for callers that only need mailbox ids.
 export function scopeMailboxIds(mailboxes: Box[], clientId?: string | null, mailboxId?: string | null): Set<string> {
   return buildScope(mailboxes, 'inbox', clientId, mailboxId).mailboxIds;
 }
 
 export const scopeKey = (s: Scope) =>
-  [s.folder, Array.from(s.mailboxIds).sort().join(','), s.clientIds ? 'c:' + Array.from(s.clientIds).sort().join(',') : '', Array.from(s.clientBoxIds || []).sort().join(','), s.unsorted ? 'u' : '', s.groupId || '', s.memberId || '', JSON.stringify(Array.from(s.participantEmails || []).sort())].join('|');
+  [s.folder, Array.from(s.mailboxIds).sort().join(','), s.clientIds ? 'c:' + Array.from(s.clientIds).sort().join(',') : '', Array.from(s.clientBoxIds || []).sort().join(','), s.unsorted ? 'u' : '', s.groupId || '', s.memberId || '', s.assignee === undefined ? '' : 'a:' + (s.assignee ?? 'none'), JSON.stringify(Array.from(s.participantEmails || []).sort())].join('|');

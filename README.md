@@ -64,3 +64,11 @@ Client groups from Contacts (`client_groups` / `client_group_members`) also appe
 ### Person-aware Triage groups
 
 Apply `supabase/migrations/20261217150000_person_aware_triage_groups.sql` after the earlier mailbox and client sorting migrations. Groups display direct people and organization memberships. Individual addresses are matched exactly against a thread’s normalized sender, To and Cc addresses; explicitly-added client records also match assigned threads and linked mailboxes. Counts deduplicate conversations. The migration preserves existing membership and message data, uses an indexed derived participant list, and preserves team RLS.
+
+Reply, forward and assignment (migration `20261217180000_reply_forward_assign.sql`):
+- `POST /api/threads/:id/send` accepts `from` (a mailbox id), `cc` and `ccShared`. `lib/send.ts` sends through that mailbox's Gmail with `In-Reply-To`/`References`, stores the Gmail Message-ID and `send_mailbox_id`, and keeps the conversation's mailbox in Cc when asked.
+- `lib/forward.ts` finds the client inside a teammate's forward (`messages.fwd_from_email`/`fwd_from_name`). The SQL `forwarded_sender_of()` uses the same rules for the backfill, and `sort_unsorted_threads` uses the forwarded sender.
+- `lib/sync.ts` links a client's answer to a reply we sent from another mailbox back to the original conversation, skips copies already shown (same Message-ID), and never matches the firm's own domain.
+- `threads.assigned_by`/`assigned_at` are stamped by a trigger. Triage `?as=me|none|<profile id>` filters by assignee, and `folder_counts()` returns `assigned`.
+- Sync and send keep working before the migration runs: missing columns are skipped.
+- Tests: `tests/forward.test.mjs`, `tests/reply-forward.test.mjs` (an in-memory database and fake Gmail through `tests/helpers/loader.mjs`; test-only).

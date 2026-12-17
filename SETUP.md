@@ -31,6 +31,7 @@ Throughout this guide, replace:
    - `supabase/migrations/20261217140000_client_sorting.sql` (sort shared mailboxes like accounting@ into clients)
    - `supabase/migrations/20261217150000_person_aware_triage_groups.sql` (show actual group people and their matching emails)
    - `supabase/migrations/20261217160000_team_pending_members.sql` (pre-register company teammates in Settings)
+   - `supabase/migrations/20261217180000_reply_forward_assign.sql` (reply from any email ID, forwarded mail sorted to the real client, Assigned to me)
 
    Every migration is safe to run again. **Already live?** Just run the newest file you haven't run yet.
 3. In a new query, run this with **your** domain:
@@ -146,6 +147,30 @@ Kaarbon sorts every email into a client automatically, so one shared mailbox doe
 
 **Settings → Mailboxes:** use **Show in Triage** to switch a mailbox off. It then stops syncing and its mail is hidden.
 
+### Replying from another email ID (for example nikhar@ instead of accounting@)
+
+- In any reply, **From** lists every connected email ID: the conversation's own mailbox first, then yours. Pick the one to send from.
+- To send from a person's ID, that ID must be connected once in **Settings → Connect a Gmail mailbox** (signed in as that person). It can stay switched off in Triage if you only want to send from it.
+- When you reply from a different ID, **Cc accounting@… so the reply comes back to this conversation** is ticked by default. The client's answer then lands back in the same conversation. If that ID is also switched on, its replies are linked back to the conversation automatically.
+- Every sent email shows **Sent by <person> from <ID>**, so the team can always see who replied and from which address. The next reply in that conversation starts from the same ID.
+- The same email sent to two connected IDs (say accounting@ and nikhar@) appears in Triage once.
+
+### Forwarded mail
+
+When a teammate forwards a client's email to a shared mailbox (Nikhar forwards Ravi's email to accounting@), Kaarbon reads the original sender inside the forward:
+- The email is sorted to Ravi's client, and the list shows **Ravi Sharma via Nikhar**.
+- The email shows **Forwarded by Nikhar · from client Ravi Sharma**.
+- **Reply** goes to the client. A **Reply to** choice lets you answer Nikhar instead.
+- Forwards that were already in Kaarbon are fixed when you run the `20261217180000` database update.
+- Your firm's own domain is never used as a client's email domain, so the team's own mail is never sorted into a client.
+
+### Assigning mail to a person
+
+- Open an email and click the **person icon** in the toolbar (or **Assignment** in the right panel), then pick a teammate. You can also tick several emails in the list and use **Assign…**.
+- The email stays in the shared Triage and also appears in that person's **Assigned to me** (in the sidebar, with a count). Their avatar shows on the email in the list.
+- If they have Kaarbon open, they get a notice right away: "Anjali Saluja assigned you: …", with **Open**.
+- The right panel shows who assigned it and when. Use the **Assignee** filter at the top of Triage to see Unassigned mail or one teammate's mail.
+
 ### Mailboxes on another domain (for example a client's own email IDs)
 
 The Google app from step 2 is set to **Internal**, so it can only connect `@yourfirm.com` mailboxes. For IDs on another domain, choose one of these:
@@ -161,8 +186,8 @@ If sign-in shows "This app is blocked" or "Access denied", go to **admin.google.
 
 ## What the app does
 
-- **Triage** with folders: Triage, Later, Low priority, Scheduled, Sent, Cleared, Drafts. List and split views, filters (unread, high priority, needs reply, FYI, attachments, assigned to me, bookmarked), select-all and bulk actions.
-- **Email actions:** reply, reply to all, forward (sent from the real Gmail mailbox, threaded correctly), send and clear, send tomorrow 9:00, save draft, internal comments with @mentions, snooze, low priority, clear, mark unread, bookmark, add to My Week, notification setting, labels, assignment, linking to a client timeline, and attachment download. The **Original** button shows the HTML email in a safe sandbox.
+- **Triage** with folders: Triage, Later, Low priority, Scheduled, Sent, Cleared, Drafts. List and split views, filters (unread, high priority, needs reply, FYI, attachments, bookmarked), an Assignee filter (me, unassigned or any teammate), select-all and bulk actions.
+- **Email actions:** reply from any connected email ID with Cc, reply, reply to all, forward (sent from the real Gmail mailbox, threaded correctly), send and clear, send tomorrow 9:00, save draft, internal comments with @mentions, snooze, low priority, clear, mark unread, bookmark, add to My Week, notification setting, labels, assignment, linking to a client timeline, and attachment download. The **Original** button shows the HTML email in a safe sandbox.
 - **Live updates:** when a teammate assigns or clears an email, everyone's screen updates.
 - **Create work from an email:** pick a template (GST return, bookkeeping, TDS, ITR, audit). The checklist is added and the email is linked to the work.
 - **Work board:** columns from Planned to Completed, drag and drop, checklists, recurring jobs (completing a monthly job creates next month's).

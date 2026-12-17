@@ -46,6 +46,11 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const search = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<any>(null);
   const countTimer = useRef<any>(null);
+  const meRef = useRef<any>(null);
+  const peopleRef = useRef<any[]>([]);
+  const told = useRef<Set<string>>(new Set());
+  const [nudge, setNudge] = useState<null | { id: string; text: string }>(null);
+  const nudgeTimer = useRef<any>(null);
 
   // Stable functions: pages depend on these, so they must not change on every render.
   const refreshCounts = useCallback(() => {
@@ -108,14 +113,24 @@ export default function Shell({ children }: { children: React.ReactNode }) {
       const { data: { user } } = await sb().auth.getUser();
       if (!user) return router.replace('/login');
       const { data: ps } = await sb().from('profiles').select('*').order('full_name');
-      setPeople(ps || []);
-      setMe((ps || []).find((p: any) => p.id === user.id) || null);
+      setPeople(ps || []); peopleRef.current = ps || [];
+      const mine = (ps || []).find((p: any) => p.id === user.id) || null;
+      setMe(mine); meRef.current = mine;
     })();
     reloadMailboxes();
     refreshCounts();
     const ch = sb().channel('shell-counts')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'threads' }, () => {
-        refreshCounts(); clearTimeout(groupsTimer.current); groupsTimer.current = setTimeout(reloadGroups, 1200);
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'threads' }, (p: any) => {
+        refreshCounts();
+        // Someone else just assigned an email to me: say so, with a link to it.
+        const r = p.new, mine = meRef.current;
+        if (r?.id && mine && r.assignee === mine.id && r.assigned_by && r.assigned_by !== mine.id && r.assigned_at
+          && Date.now() - new Date(r.assigned_at).getTime() < 120000 && !told.current.has(r.id + r.assigned_at)) {
+          told.current.add(r.id + r.assigned_at);
+          const by = peopleRef.current.find((x: any) => x.id === r.assigned_by)?.full_name || 'Someone';
+          setNudge({ id: r.id, text: `${by} assigned you: ${r.subject || '(no subject)'}` });
+          clearTimeout(nudgeTimer.current); nudgeTimer.current = setTimeout(() => setNudge(null), 12000);
+        } clearTimeout(groupsTimer.current); groupsTimer.current = setTimeout(reloadGroups, 1200);
       })
       .subscribe();
     const iv = setInterval(refreshCounts, 60000);
@@ -148,11 +163,12 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const mb = sp.get('mb');
   const grp = sp.get('grp');
   const member = sp.get('member');
+  const asv = sp.get('as');
   const contactTab = sp.get('t') || 'my';
   const contactViews = [['my', 'My contacts'], ['people', 'People'], ['orgs', 'Organizations'], ['groups', 'Client groups'], ['segments', 'Segments']];
   const onContacts = path.startsWith('/contacts');
   const onTriage = path.startsWith('/triage');
-  useEffect(() => { setMobOpen(false); }, [path, f, g, mb, grp, member, contactTab]);
+  useEffect(() => { setMobOpen(false); }, [path, f, g, mb, grp, member, contactTab, asv]);
 
   const toggle = () => setCollapsed(c => { try { localStorage.setItem('kb-side', c ? '0' : '1'); } catch { /* ignore */ } return !c; });
   const toggleGroup = (id: string) => setOpen(o => {
@@ -166,10 +182,11 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const chosen = groupSelection(clientGroups, grp, member);
   const scopeName = mb ? mbName(enabled.find(m => m.id === mb)) : grp ? [chosen.group?.name || 'Group', chosen.member?.name].filter(Boolean).join(' · ')
     : g === 'none' ? 'Unsorted' : g ? mailboxClients.find(x => x.id === g)?.name : '';
-  const title = onTriage ? (FOLDERS[f] || 'Triage') + (scopeName ? ` · ${scopeName}` : '')
+  const asName = asv === 'me' ? 'Assigned to me' : asv === 'none' ? 'Unassigned' : asv ? 'Assigned to ' + (people.find(p => p.id === asv)?.full_name || 'teammate') : '';
+  const title = onTriage ? (asv === 'me' && f === 'inbox' && !scopeName ? 'Assigned to me' : (FOLDERS[f] || 'Triage') + (scopeName ? ` · ${scopeName}` : '') + (asName ? ` · ${asName}` : ''))
     : onContacts ? contactViews.find(([k]) => k === contactTab)?.[1] || 'Contacts'
     : TITLES.find(([p]) => path.startsWith(p))?.[1] || '';
-  const scopeQs = mb ? `&mb=${mb}` : grp ? `&grp=${grp}${member ? '&member=' + member : ''}` : g ? `&cl=${g}` : '';
+  const scopeQs = (mb ? `&mb=${mb}` : grp ? `&grp=${grp}${member ? '&member=' + member : ''}` : g ? `&cl=${g}` : '') + (asv ? `&as=${asv}` : '');
 
   const nb = (href: string, label: string, on: boolean, ct?: any, cls = '', icon?: string, key?: string) => (
     <Link key={key || href} href={href} title={label} className={'navlink ' + cls + (on ? ' on' : '')}>
@@ -194,7 +211,8 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             <button className="sb-ic deskonly" onClick={toggle} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}><Ic k="panel" /></button>
           </div>
           <nav className="sb-nav" aria-label="Main">
-            {nb('/triage?f=inbox', 'Triage', onTriage && f === 'inbox' && !g && !mb && !grp, counts.inbox || '', '', 'inbox')}
+            {nb('/triage?f=inbox', 'Triage', onTriage && f === 'inbox' && !g && !mb && !grp && !asv, counts.inbox || '', '', 'inbox')}
+            {nb('/triage?f=inbox&as=me', 'Assigned to me', onTriage && f === 'inbox' && asv === 'me' && !g && !mb && !grp, counts.assigned || '', 'sub asgme' + (counts.assigned_unread ? ' hot' : ''), '', 'asgme')}
             {['later', 'low', 'scheduled', 'sent', 'cleared', 'drafts'].map(k =>
               nb(`/triage?f=${k}${scopeQs}`, FOLDERS[k], onTriage && f === k, ['later', 'scheduled', 'drafts'].includes(k) ? counts[k] ?? 0 : '', 'sub'))}
 
@@ -270,6 +288,13 @@ export default function Shell({ children }: { children: React.ReactNode }) {
         </section>
       </div>
       <div id="toast" className={msg ? 'on' : ''} role="status" aria-live="polite">{msg}</div>
+      {nudge && (
+        <div className="nudge" role="status" aria-live="polite">
+          <Ic k="user" /><span>{nudge.text}</span>
+          <Link href={`/triage?f=inbox&as=me&id=${nudge.id}`} onClick={() => setNudge(null)}>Open</Link>
+          <button onClick={() => setNudge(null)} aria-label="Dismiss">×</button>
+        </div>
+      )}
     </AppCtx.Provider>
   );
 }

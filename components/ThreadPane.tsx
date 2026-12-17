@@ -8,6 +8,7 @@ import CreateWork from './CreateWork';
 import { decodeEntities } from '@/lib/text';
 import { cached, loadThread } from '@/lib/thread-cache';
 import { domainOf, PUBLIC_DOMAINS } from '@/lib/domains';
+import { replyTargets } from '@/lib/forward';
 
 const at9 = (days: number) => { const x = new Date(); x.setDate(x.getDate() + days); x.setHours(9, 0, 0, 0); return x; };
 const SNOOZE: Record<string, () => Date> = {
@@ -62,6 +63,10 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
   const [html, setHtml] = useState<Record<string, boolean>>({});
   const [cmp, setCmp] = useState<null | 'reply' | 'all' | 'fwd' | 'note'>(null);
   const [to, setTo] = useState('');
+  const [cc, setCc] = useState('');
+  const [showCc, setShowCc] = useState(false);
+  const [from, setFrom] = useState<string>(t.mailbox_id);
+  const [ccShared, setCcShared] = useState(true);
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
   const [mk, setMk] = useState(false);
@@ -96,8 +101,21 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
   }, [t.id, load]);
 
   const sent = msgs.filter(m => m.status !== 'scheduled');
-  const ext = Array.from(new Set(sent.filter(m => !m.is_outbound).map(m => m.from_email)));
+  const ownEmails = new Set(mailboxes.map((m: any) => String(m.email).toLowerCase()));
+  const notOwn = (e?: string | null) => !!e && !ownEmails.has(e.toLowerCase());
   const lastIn = [...sent].reverse().find(m => !m.is_outbound);
+  const ext = Array.from(new Set(sent.filter(m => !m.is_outbound).flatMap(m => [m.fwd_from_email, m.from_email]).filter(notOwn)));
+  // The client of a forward first; the teammate who forwarded it is always offered too.
+  const targets = replyTargets(lastIn).filter(x => x.via || notOwn(x.email));
+  const lastOut = [...sent].reverse().find(m => m.is_outbound);
+  // Sending IDs: this conversation's mailbox, then your own, then the rest.
+  const fromChoices = [...mailboxes].sort((a: any, b: any) => {
+    const r = (m: any) => (m.id === t.mailbox_id ? 0 : String(m.email).toLowerCase() === String(me?.email || '').toLowerCase() ? 1 : 2);
+    return r(a) - r(b) || String(a.label || a.email).localeCompare(String(b.label || b.email));
+  });
+  const mbLabel = (m: any) => (m?.label || m?.display_name) && (m.label || m.display_name) !== m.email ? `${m.label || m.display_name} <${m.email}>` : m?.email;
+  const fromBox: any = mailboxes.find((m: any) => m.id === from);
+  const threadBox: any = mailboxes.find((m: any) => m.id === t.mailbox_id);
 
   // Optimistic: the screen changes at once; the database confirms in the background.
   const upd = async (patch: any, msg?: string) => {
@@ -112,8 +130,15 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
   const startCompose = (mode: 'reply' | 'all' | 'fwd' | 'note') => {
     setCmp(mode);
     if (mode === 'note') { setBody(''); return; }
-    const replyTo = lastIn?.from_email || sent[sent.length - 1]?.to_emails?.[0] || '';
-    setTo(mode === 'fwd' ? '' : mode === 'all' ? Array.from(new Set([...ext, ...(lastIn?.cc_emails || [])])).join(', ') : replyTo);
+    // A forwarded email is answered to the client inside it, not the teammate who forwarded it.
+    const replyTo = targets[0]?.email || (lastOut?.to_emails || []).find(notOwn) || '';
+    const everyone = Array.from(new Set([...(targets.length ? [targets[0].email] : []), ...ext, ...(lastIn?.to_emails || []), ...(lastIn?.cc_emails || [])].filter(notOwn)));
+    setTo(mode === 'fwd' ? '' : mode === 'all' ? Array.from(new Set([replyTo, ...everyone].filter(Boolean))).join(', ') : replyTo);
+    setCc(''); setShowCc(false);
+    // Keep answering from the ID the last reply went out from.
+    const prev = lastOut && (mailboxes.find((m: any) => m.id === lastOut.send_mailbox_id) || mailboxes.find((m: any) => String(m.email).toLowerCase() === String(lastOut.from_email || '').toLowerCase()));
+    setFrom(prev?.id || t.mailbox_id);
+    setCcShared(true);
     setBody(t.draft || '');
   };
 
@@ -131,12 +156,13 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
     setBusy(true);
     const r = await fetch(`/api/threads/${t.id}/send`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: cmp, to, body, action, at: at9(1).toISOString() })
+      body: JSON.stringify({ mode: cmp, from, to, cc, ccShared, body, action, at: at9(1).toISOString() })
     });
     const j = await r.json().catch(() => ({}));
     setBusy(false);
     if (!r.ok) return toast(j.error || 'Sending failed');
-    toast(action === 'sched' ? 'Scheduled for tomorrow 9:00' : action === 'sendclr' ? 'Sent and cleared' : 'Sent');
+    const via = from !== t.mailbox_id && fromBox ? ` from ${fromBox.email}` : '';
+    toast((action === 'sched' ? 'Scheduled for tomorrow 9:00' : action === 'sendclr' ? 'Sent and cleared' : 'Sent') + via);
     setCmp(null); setBody('');
     load();
     if (action === 'send') onRefresh(t.id);
@@ -154,8 +180,13 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
   };
 
   const client = clients.find(c => c.id === t.client_id);
-  const sender = (lastIn?.from_email || '').toLowerCase();
-  const senderDomain = domainOf(sender);
+  // For a teammate's forward the real sender is the client inside it. Never offer a
+  // rule for the firm's own addresses: that would sort the team's own mail to a client.
+  const ownDomains = new Set(mailboxes.map((m: any) => domainOf(m.email)));
+  const rawSender = (lastIn?.fwd_from_email || lastIn?.from_email || '').toLowerCase();
+  const sender = ownDomains.has(domainOf(rawSender)) ? '' : rawSender;
+  const senderName = lastIn?.fwd_from_email ? (lastIn?.fwd_from_name || sender) : (lastIn?.from_name || sender);
+  const senderDomain = sender ? domainOf(sender) : '';
   const pendingClient = pending ? clients.find(c => c.id === pending) : null;
   const knownSender = !!client && (client.email?.toLowerCase() === sender || (client.email_domains || []).includes(senderDomain) || knownSenders.has(sender));
 
@@ -182,7 +213,7 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
         const { data: found } = await sb().from('contacts').select('id,client_id').ilike('email', sender).limit(1);
         const { error } = found?.[0]
           ? await sb().from('contacts').update({ client_id: target.id }).eq('id', found[0].id)
-          : await sb().from('contacts').insert({ name: lastIn?.from_name || sender, email: sender, client_id: target.id });
+          : await sb().from('contacts').insert({ name: senderName, email: sender, client_id: target.id });
         if (error) throw error;
         setKnownSenders(s => new Set(s).add(sender));
       }
@@ -203,6 +234,17 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
   const mbx = mailboxes.find((m: any) => m.id === t.mailbox_id);
   const parts = Array.from(new Set([t.assignee, ...notes.map(n => n.author)].filter(p => p && p !== me?.id)));
   const pname = (id: string) => people.find(p => p.id === id)?.full_name || 'Someone';
+  // Who assigned it and when are stamped by the database; show them at once here.
+  const assign = async (id: string | null) => {
+    document.querySelectorAll('details.asg[open]').forEach(d => d.removeAttribute('open'));
+    if (id === (t.assignee || null)) return;
+    onPatch(t.id, { assignee: id, assigned_by: id ? me?.id : null, assigned_at: id ? new Date().toISOString() : null });
+    const { error } = await sb().from('threads').update({ assignee: id }).eq('id', t.id);
+    if (error) { toast('Could not assign: ' + error.message); onRefresh(t.id); return; }
+    toast(id ? (id === me?.id ? 'Assigned to you' : 'Assigned to ' + pname(id) + ' · it is now in their Assigned to me') : 'Unassigned');
+    refreshCounts();
+  };
+  const assignedWhen = t.assigned_at ? rel(t.assigned_at) : '';
 
   return (
     <>
@@ -214,6 +256,14 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
           <button className="ib" title="Forward" aria-label="Forward" onClick={() => startCompose('fwd')}><Ic k="fwd" /></button>
           <button className="ib" title="Internal comment" aria-label="Internal comment" onClick={() => startCompose('note')}><Ic k="note" /></button>
           <span className="sp" />
+          <details className="mn2 asg"><summary className={'ib' + (t.assignee ? ' on' : '')} title={t.assignee ? 'Assigned to ' + pname(t.assignee) : 'Assign'} aria-label="Assign">
+            {t.assignee ? <Av name={pname(t.assignee)} /> : <Ic k="user" />}</summary>
+            <div className="menu">
+              <span className="mhd">Assign to</span>
+              {me && <button onClick={() => assign(me.id)} className={t.assignee === me.id ? 'on' : ''}><Av name={me.full_name || 'Me'} />Me</button>}
+              {people.filter(p => p.id !== me?.id).map(p => <button key={p.id} onClick={() => assign(p.id)} className={t.assignee === p.id ? 'on' : ''}><Av name={p.full_name || p.email} />{p.full_name || p.email}</button>)}
+              {t.assignee && <button onClick={() => assign(null)}>Unassign</button>}
+            </div></details>
           <button className="ib" title="Create work" aria-label="Create work" onClick={() => setMk(true)}><Ic k="brief" /></button>
           <details className="mn2"><summary className="ib" title="Snooze" aria-label="Snooze"><Ic k="clock" /></summary>
             <div className="menu">
@@ -242,7 +292,8 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
             {client ? <a className="chip" href={`/contacts?c=${client.id}`}>{client.name}</a> : <span className="chip">Unsorted</span>}
             {t.work_items && <a className="chip" href={`/work?open=${t.work_items.id}`}><Ic k="brief" />{t.work_items.title}</a>}
             {t.folder === 'later' && t.snooze_until && <span className="chip"><Ic k="clock" />Returns {fut(t.snooze_until)}</span>}
-          {mbx && <span className="chip" title="Mailbox"><Ic k="inbox" />{mbx.label || mbx.email}</span>}</div>
+          {mbx && <span className="chip" title="Mailbox"><Ic k="inbox" />{mbx.label || mbx.email}</span>}
+          {t.assignee && <span className="chip asgchip" title={t.assigned_by ? `Assigned by ${pname(t.assigned_by)} ${assignedWhen}` : undefined}><Av name={pname(t.assignee)} />{t.assignee === me?.id ? 'Assigned to you' : 'Assigned to ' + pname(t.assignee)}</span>}</div>
         </div>
 
         {!loaded && (
@@ -254,7 +305,7 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
         {msgs.map((m, i) => {
           const last = i === msgs.length - 1;
           const isOpen = last || exp[m.id];
-          const nm = m.is_outbound ? (m.from_name || 'Me') : (m.from_name || m.from_email);
+          const nm = m.is_outbound ? (m.from_name || 'Me') : m.fwd_from_email ? `${m.fwd_from_name || m.fwd_from_email} via ${(m.from_name || m.from_email).split(' ')[0]}` : (m.from_name || m.from_email);
           if (!isOpen) return (
             <div key={m.id} className="msg cl" onClick={() => setExp(x => ({ ...x, [m.id]: true }))}>
               <Av name={nm} /><b>{nm}</b><span className="sn mu">{decodeEntities(m.snippet) || m.body_text}</span><span className="tm">{fut(m.sent_at)}</span>
@@ -269,6 +320,8 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
                 {m.body_html && <button className="lk" onClick={() => setHtml(h => ({ ...h, [m.id]: !h[m.id] }))}>{html[m.id] ? 'Plain text' : 'Original'}</button>}
                 {!last && <button className="lk" aria-label="Collapse" onClick={() => setExp(x => ({ ...x, [m.id]: false }))}><Ic k="up" /></button>}
               </div>
+              {m.fwd_from_email && <div className="fwdban"><Ic k="fwd" /><span>Forwarded by <b>{(m.from_name || m.from_email).split(' ')[0]}</b> · from client <b>{m.fwd_from_name || m.fwd_from_email}</b> <span className="mu">&lt;{m.fwd_from_email}&gt;</span></span></div>}
+              {m.is_outbound && m.created_by && <div className="sentby mu sm">Sent by {pname(m.created_by)}{m.from_email && threadBox && m.from_email.toLowerCase() !== String(threadBox.email).toLowerCase() ? ` from ${m.from_email}` : ''}</div>}
               {html[m.id] ? <iframe className="html" sandbox="" srcDoc={m.body_html} title="Original email" /> : <div className="mbd">{m.body_text}</div>}
               {m.attachments?.length > 0 && <div className="atts">{m.attachments.map((a: any) => (
                 <a key={a.id} className="chip" href={`/api/attachments?m=${m.id}&a=${encodeURIComponent(a.id)}`} target="_blank" rel="noreferrer"><Ic k="file" />{a.name}</a>
@@ -288,8 +341,30 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
         )}
         {cmp && cmp !== 'note' && (
           <div className="cmp"><b>{cmp === 'fwd' ? 'Forward' : cmp === 'all' ? 'Reply to all' : 'Reply'}</b>
-            {mbx && <span className="sm mu">From {mbx.display_name && mbx.display_name !== mbx.email ? `${mbx.display_name} <${mbx.email}>` : mbx.email}</span>}
-            <label>To<input value={to} onChange={e => setTo(e.target.value)} placeholder="name@example.com, another@example.com" /></label>
+            <label className="cfrom">From
+              {fromChoices.length > 1
+                ? <select value={from} onChange={e => setFrom(e.target.value)} aria-label="Send from">
+                    {fromChoices.map((m: any) => <option key={m.id} value={m.id}>{mbLabel(m)}{m.id === t.mailbox_id ? ' · this conversation' : String(m.email).toLowerCase() === String(me?.email || '').toLowerCase() ? ' · you' : ''}</option>)}
+                  </select>
+                : <span className="cval">{mbLabel(fromBox || threadBox)}</span>}
+            </label>
+            {cmp === 'reply' && targets.length > 1 && (
+              <div className="rto" role="group" aria-label="Reply to">
+                <span className="sm mu">Reply to</span>
+                {targets.map(x => (
+                  <button key={x.email} type="button" className={'pill' + (to.trim().toLowerCase() === x.email ? ' on' : '')} onClick={() => setTo(x.email)} title={x.email}>
+                    {x.via ? `${x.label.split(' ')[0]} (forwarded it)` : `${x.label} (client)`}
+                  </button>
+                ))}
+              </div>
+            )}
+            <label>To<input value={to} onChange={e => setTo(e.target.value)} placeholder="name@example.com, another@example.com" />
+              {!showCc && <button type="button" className="lk ccbtn" onClick={() => setShowCc(true)}>Cc</button>}</label>
+            {showCc && <label>Cc<input value={cc} onChange={e => setCc(e.target.value)} placeholder="Copy someone" autoFocus /></label>}
+            {from !== t.mailbox_id && threadBox && fromBox && cmp !== 'fwd' && (
+              <label className="ccs"><input type="checkbox" checked={ccShared} onChange={e => setCcShared(e.target.checked)} />
+                <span>Cc {threadBox.email} so the reply comes back to this conversation</span></label>
+            )}
             <textarea value={body} onChange={e => setBody(e.target.value)} autoFocus aria-label="Message" />
             <div className="btns">
               <button className="pri" disabled={busy} onClick={() => send('send')}><Ic k="send" />{busy ? 'Sending…' : 'Send'}</button>
@@ -315,9 +390,10 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
         {t.my_week ? <p>Planned for {new Date(t.my_week + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} · <button className="lk" onClick={() => upd({ my_week: null })}>Remove</button></p>
           : <button className="lk" onClick={() => upd({ my_week: today() }, 'Added to My Week')}>Add to My Week</button>}
         <h4>Assignment</h4>
-        <select value={t.assignee || ''} onChange={e => upd({ assignee: e.target.value || null }, e.target.value ? 'Assigned to ' + pname(e.target.value) : 'Unassigned')} aria-label="Assign conversation">
-          <option value="">Assign…</option>{people.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}
+        <select value={t.assignee || ''} onChange={e => assign(e.target.value || null)} aria-label="Assign conversation">
+          <option value="">{t.assignee ? 'Unassign' : 'Not assigned'}</option>{people.map(p => <option key={p.id} value={p.id}>{p.id === me?.id ? `${p.full_name} (me)` : p.full_name}</option>)}
         </select>
+        {t.assignee && t.assigned_by && <p className="mu sm" style={{ margin: '6px 0 0' }}>Assigned by {t.assigned_by === me?.id ? 'you' : pname(t.assigned_by)}{assignedWhen ? ' · ' + assignedWhen : ''}</p>}
         <h4>Client</h4>
         {client ? <p style={{ marginBottom: 6 }}>Sorted to <a href={`/contacts?c=${client.id}`}>{client.name}</a></p> : <p className="mu" style={{ marginBottom: 6 }}>Not sorted to a client</p>}
         <select value={pending || ''} onChange={e => setPending(e.target.value || null)} aria-label="Sort to client">

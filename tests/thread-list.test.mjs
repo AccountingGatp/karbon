@@ -82,3 +82,24 @@ test('client group view: mail of every client in the group, from any mailbox', (
   assert.equal(inScope(T('4', '1', { mailbox_id: 'acct', client_id: 'a' }), empty), false);
   assert.notEqual(scopeKey(s), scopeKey(empty));
 });
+
+test('assigned-to scope: me, a person, unassigned, and realtime moves', async () => {
+  const { assigneeFilter, withAssignee } = await import('../lib/thread-list.ts');
+  assert.equal(assigneeFilter(null, 'u1'), undefined);
+  assert.equal(assigneeFilter('me', 'u1'), 'u1');
+  assert.equal(assigneeFilter('none', 'u1'), null);
+  assert.equal(assigneeFilter('u2', 'u1'), 'u2');
+  const mine = withAssignee(S(), 'u1');
+  assert.equal(inScope(T('a', '1', { assignee: 'u1' }), mine), true);
+  assert.equal(inScope(T('a', '1', { assignee: 'u2' }), mine), false);
+  assert.equal(inScope(T('a', '1'), mine), false);
+  assert.equal(inScope(T('a', '1'), withAssignee(S(), null)), true);
+  assert.equal(inScope(T('a', '1', { assignee: 'u1' }), withAssignee(S(), null)), false);
+  assert.equal(inScope(T('a', '1', { assignee: 'u9' }), S()), true);
+  // Reassigning to someone else removes it from my list; assigning to me adds it.
+  const a = T('a', '1', { assignee: 'u1' });
+  assert.deepEqual(mergeRows([a], [{ ...a, assignee: 'u2' }], mine), []);
+  assert.equal(mergeRows([], [a], mine).length, 1);
+  assert.notEqual(scopeKey(mine), scopeKey(S()));
+  assert.notEqual(scopeKey(mine), scopeKey(withAssignee(S(), null)));
+});

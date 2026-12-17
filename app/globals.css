@@ -522,3 +522,46 @@ tbody tr:hover td{background:#f8fafc}
 .team-pending-status{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .team-remove{min-height:28px;padding:0 8px;font-size:11px}
 @media(max-width:680px){.team-register{grid-template-columns:1fr}}
+
+/* ---- Reply from any ID, forwarded mail, assignment ---- */
+.cmp label{display:grid;grid-template-columns:64px 1fr auto;align-items:center;gap:8px;font-size:13.5px;color:var(--mu);font-weight:600}
+.cmp label input,.cmp label select{min-width:0}
+.cmp .cval{color:var(--ink);font-weight:500}
+.cmp .ccbtn{font-size:13px;padding:0 4px;min-height:auto}
+.cmp label.ccs{display:flex;grid-template-columns:none;gap:8px;font-weight:500;font-size:13px;color:var(--mu);margin-left:72px}
+.cmp label.ccs input{width:16px;height:16px;min-height:auto;flex:none;accent-color:var(--ac)}
+.rto{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:72px}
+.rto .sm{margin-right:2px}
+.pill{border:1px solid var(--ln);background:#fff;border-radius:999px;padding:3px 11px;font-size:13px;min-height:28px;color:var(--ink);cursor:pointer}
+.pill:hover{border-color:var(--ac)}
+.pill.on{background:var(--pa);border-color:var(--ac);color:var(--ac);font-weight:600}
+.fwdban{display:flex;gap:8px;align-items:center;margin:0 16px 4px 56px;padding:7px 10px;border-radius:8px;background:#f8fafc;border:1px solid var(--ln);font-size:13px;color:var(--ink)}
+.fwdban .i{width:15px;height:15px;color:var(--ac);flex:none}
+.sentby{margin:-2px 16px 4px 56px}
+.chip.asgchip .av2{width:16px;height:16px;font-size:9px}
+.tgh select.asv{border:1px solid var(--ln);border-radius:8px;font:500 14px var(--font);min-height:36px;padding:0 28px 0 10px;width:auto;margin-left:10px;color:var(--ink);background-color:#fff}
+.tgb select.bas{width:auto;min-height:32px;font-size:13.5px;padding:0 26px 0 10px;border-radius:8px}
+.r3 .asn{display:inline-flex;margin-left:auto}
+.r3 .asn .av2{width:20px;height:20px;font-size:10px;box-shadow:0 0 0 2px #fff}
+.r3 .asn.me .av2{box-shadow:0 0 0 2px var(--ac)}
+.r3 .asn + .i,.r3 .asn ~ .chip{margin-left:0}
+details.asg summary.ib .av2{width:24px;height:24px;font-size:11px}
+details.asg .menu{min-width:230px;max-height:340px;overflow:auto}
+details.asg .menu .mhd{font-size:12px;font-weight:600;color:var(--mu);padding:4px 10px 6px;text-transform:uppercase;letter-spacing:.04em}
+details.asg .menu button{gap:10px}
+details.asg .menu button .av2{width:22px;height:22px;font-size:10px}
+details.asg .menu button.on{background:var(--pa);color:var(--ac);font-weight:600}
+.side nav .navlink.asgme.hot .cnt{background:var(--ac);color:#fff;border-radius:999px;padding:0 7px;font-weight:600}
+.nudge{position:fixed;right:20px;bottom:20px;z-index:10;display:flex;align-items:center;gap:10px;max-width:min(440px,calc(100% - 40px));background:#fff;color:var(--ink);border:1px solid var(--ln);border-left:4px solid var(--ac);border-radius:10px;padding:12px 14px;box-shadow:0 12px 32px rgba(15,23,42,.16);font-size:14px;animation:nudgein .2s ease-out}
+.nudge .i{color:var(--ac);flex:none}
+.nudge span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nudge a{font-weight:600;color:var(--ac);text-decoration:none}
+.nudge button{border:0;background:none;font-size:18px;color:var(--mu);min-height:auto;padding:0 2px;cursor:pointer}
+@keyframes nudgein{from{transform:translateY(12px);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){.nudge{animation:none}}
+@media (max-width:760px){
+  .tgh select.asv{margin-left:4px;max-width:180px;font-size:13.5px}
+  .cmp label{grid-template-columns:48px 1fr auto}
+  .rto,.cmp label.ccs{margin-left:0}
+  .fwdban,.sentby{margin-left:16px}
+}
