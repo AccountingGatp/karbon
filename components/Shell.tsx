@@ -163,7 +163,6 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const signOut = async () => { await sb().auth.signOut(); router.replace('/login'); };
 
   const enabled = useMemo(() => mailboxes.filter(m => m.sync_enabled !== false), [mailboxes]);
-  const mbCount = (id: string) => counts?.mailboxes?.[id]?.inbox ?? '';
   const chosen = groupSelection(clientGroups, grp, member);
   const scopeName = mb ? mbName(enabled.find(m => m.id === mb)) : grp ? [chosen.group?.name || 'Group', chosen.member?.name].filter(Boolean).join(' · ')
     : g === 'none' ? 'Unsorted' : g ? mailboxClients.find(x => x.id === g)?.name : '';
@@ -236,8 +235,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
               })}
               {qg && !shownGroups.length && <div className="sb-none">No person or group matches “{cq}”</div>}
             </div>}
-            {enabled.length > 0 && <div className="sb-head">Mailboxes</div>}
-            {enabled.map(m => nb(`/triage?f=inbox&mb=${m.id}`, mbName(m), onTriage && mb === m.id, mbCount(m.id), 'sub box loose', '', 'm' + m.id))}
+
 
             <div className="sb-gap" />
             {nb('/week', 'My week', path.startsWith('/week'), '', '', 'cal')}
