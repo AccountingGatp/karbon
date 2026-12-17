@@ -25,23 +25,33 @@ function Settings() {
     const [m, p] = await Promise.all([sb().from('mailboxes').select('*').order('email'), sb().from('profiles').select('*').order('full_name')]);
     setMbs(m.data || []); setTeam(p.data || []);
   }, []);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); const timer = setInterval(load, 30000); return () => clearInterval(timer); }, [load]);
 
   const syncNow = async () => {
     setBusy(true);
-    const r = await fetch('/api/sync', { method: 'POST' });
-    const j = await r.json().catch(() => ({}));
-    setBusy(false);
-    if (!r.ok) return toast(j.error || 'Sync failed');
-    const n = Object.values(j.synced || {}).reduce((s: number, v: any) => s + (typeof v === 'number' ? v : 0), 0);
-    toast(`Sync done: ${n} new emails, ${j.sent} scheduled sent, ${j.woke} snoozed returned`);
-    load();
+    try {
+      const r = await fetch('/api/sync', { method: 'POST' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) return toast(j.error || 'Sync failed');
+      if (j.busy) return toast('A sync is already running. Please wait for it to finish.');
+      const n = Object.values(j.synced || {}).reduce((s: number, v: any) => s + (typeof v === 'number' ? v : 0), 0);
+      const statuses = Object.values(j.mailboxes || {}) as any[];
+      if (statuses.some(v => v.status === 'error')) toast(`Imported ${n} emails; a mailbox needs attention. See its status below.`);
+      else if (statuses.some(v => v.status === 'backoff')) toast(`Imported ${n} emails; Gmail sync is paused temporarily and will retry automatically.`);
+      else if (j.remaining || statuses.some(v => v.status === 'pending')) toast(`Imported ${n} emails; remaining mail will be imported automatically.`);
+      else toast(`Sync done: ${n} new emails, ${j.sent} scheduled sent, ${j.woke} snoozed returned`);
+    } catch {
+      toast('Could not reach synchronization service. Please try again later.');
+    } finally {
+      setBusy(false);
+      load();
+    }
   };
 
   return (
     <>
       <div className="top"><div><h2>Settings</h2><p className="mu">Mailboxes and team</p></div></div>
-      {sp.get('connected') && <div className="ok">Connected {sp.get('connected')}. Recent emails are being imported into Triage.</div>}
+      {sp.get('connected') && <div className="ok">Connected {sp.get('connected')}. Recent emails are queued for import into Triage. Import runs in small batches automatically.</div>}
       {sp.get('error') && <div className="err">{ERR[sp.get('error')!] || 'Something went wrong.'}</div>}
 
       <div className="panel" style={{ marginBottom: 20 }}>
@@ -54,7 +64,7 @@ function Settings() {
               <td>{m.email}</td>
               <td>{admin ? <input defaultValue={m.display_name || ''} onBlur={async e => { await sb().from('mailboxes').update({ display_name: e.target.value }).eq('id', m.id); toast('Saved'); }} aria-label="Display name" /> : m.display_name}</td>
               <td>{m.last_synced_at ? rel(m.last_synced_at) : 'Never'}</td>
-              <td>{m.last_error ? <span style={{ color: 'var(--rd)' }} title={m.last_error}>Error: {m.last_error.slice(0, 80)}</span> : 'OK'}</td>
+              <td>{m.last_error ? <span style={{ color: m.last_error.startsWith('Sync paused:') ? 'var(--mu)' : 'var(--rd)' }} title={m.last_error}>{m.last_error.startsWith('Sync paused:') ? m.last_error : 'Error: ' + m.last_error}</span> : m.last_synced_at ? 'OK' : <span className="mu">Initial import pending</span>}</td>
             </tr>
           ))}</tbody>
         </table></div>

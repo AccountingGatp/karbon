@@ -4,7 +4,6 @@ import { google } from 'googleapis';
 import { requireMember, isAdmin } from '@/lib/auth';
 import { oauthClient } from '@/lib/gmail';
 import { supabaseAdmin } from '@/lib/supabase/server';
-import { syncMailbox } from '@/lib/sync';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -32,10 +31,13 @@ export async function GET(req: Request) {
     .upsert({ email, display_name: email, connected_by: m.user.id }, { onConflict: 'email', ignoreDuplicates: false })
     .select().single();
   if (error || !mb) return NextResponse.redirect(`${app}/settings?error=save_failed`);
-  await db.from('mailbox_tokens').upsert({ mailbox_id: mb.id, refresh_token: tokens.refresh_token, updated_at: new Date().toISOString() });
+  const { error: tokenError } = await db.from('mailbox_tokens').upsert({
+    mailbox_id: mb.id, refresh_token: tokens.refresh_token, updated_at: new Date().toISOString()
+  });
+  if (tokenError) return NextResponse.redirect(`${app}/settings?error=save_failed`);
 
-  try { await syncMailbox(mb); }
-  catch (e: any) { await db.from('mailboxes').update({ last_error: String(e?.message || e).slice(0, 500) }).eq('id', mb.id); }
+  // The next scheduled or manually requested tick imports the mailbox. Do not
+  // perform a second, unleased import inside the OAuth callback.
 
   const res = NextResponse.redirect(`${app}/settings?connected=${encodeURIComponent(email)}`);
   res.cookies.delete('g_state');

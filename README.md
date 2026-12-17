@@ -36,4 +36,9 @@ supabase/migrations/     Database tables, security rules and live updates
 npm install
 npm run dev     # http://localhost:3000
 npm run build
+node --test tests/gmail-sync.test.mjs  # Node.js 22.18+ or 24+
 ```
+
+### Gmail sync reliability
+
+The initial import and incremental Gmail history are paginated and resumable. Each tick has a bounded message/time budget, a per-mailbox cooldown, and exponential backoff for throttling. A server-only compare-and-swap lease and mailbox checkpoints use the existing `app_settings` table; no schema migration is needed. Do not delete `gmail_sync:*` settings while imports are in progress.
