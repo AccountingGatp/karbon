@@ -6,11 +6,15 @@ export type ThreadRow = {
   last_message_at?: string | null; [key: string]: any;
 };
 
-export type Scope = { folder: string; mailboxIds: Set<string> };
+// clientId: one client's mail (sorted to it, or in one of its own mailboxes).
+// unsorted: mail not sorted to any client (mailboxIds then holds only unlinked mailboxes).
+export type Scope = { folder: string; mailboxIds: Set<string>; clientId?: string | null; clientBoxIds?: Set<string>; unsorted?: boolean };
 
 // Does a thread belong in the list the user is looking at?
 export function inScope(t: ThreadRow, s: Scope): boolean {
   if (!t || !s.mailboxIds.has(t.mailbox_id)) return false;
+  if (s.unsorted && t.client_id) return false;
+  if (s.clientId && t.client_id !== s.clientId && !s.clientBoxIds?.has(t.mailbox_id)) return false;
   if (s.folder === 'sent') return !!t.has_outbound;
   if (s.folder === 'drafts') return !!(t.draft && t.draft.length);
   return t.folder === s.folder;
@@ -47,10 +51,22 @@ export function nextSelection(list: ThreadRow[], sel: string | null, ids: string
   return list.slice(0, i).reverse().find(t => !ids.includes(t.id))?.id || null;
 }
 
-// Mailboxes in view: a single mailbox, one client's mailboxes, or every mailbox that is switched on.
-export function scopeMailboxIds(mailboxes: { id: string; client_id?: string | null; sync_enabled?: boolean | null }[], clientId?: string | null, mailboxId?: string | null): Set<string> {
+type Box = { id: string; client_id?: string | null; sync_enabled?: boolean | null };
+
+// Build the view from the URL: a single mailbox (mb), one client (cl=<id>), unsorted mail (cl=none) or everything.
+export function buildScope(mailboxes: Box[], folder: string, cl?: string | null, mb?: string | null): Scope {
   const enabled = mailboxes.filter(m => m.sync_enabled !== false);
-  if (mailboxId) return new Set(enabled.filter(m => m.id === mailboxId).map(m => m.id));
-  if (clientId) return new Set(enabled.filter(m => m.client_id === clientId).map(m => m.id));
-  return new Set(enabled.map(m => m.id));
+  if (mb) return { folder, mailboxIds: new Set(enabled.filter(m => m.id === mb).map(m => m.id)) };
+  if (cl === 'none') return { folder, unsorted: true, mailboxIds: new Set(enabled.filter(m => !m.client_id).map(m => m.id)) };
+  const all = new Set(enabled.map(m => m.id));
+  if (cl) return { folder, mailboxIds: all, clientId: cl, clientBoxIds: new Set(enabled.filter(m => m.client_id === cl).map(m => m.id)) };
+  return { folder, mailboxIds: all };
 }
+
+// Kept for callers that only need mailbox ids.
+export function scopeMailboxIds(mailboxes: Box[], clientId?: string | null, mailboxId?: string | null): Set<string> {
+  return buildScope(mailboxes, 'inbox', clientId, mailboxId).mailboxIds;
+}
+
+export const scopeKey = (s: Scope) =>
+  [s.folder, Array.from(s.mailboxIds).sort().join(','), s.clientId || '', Array.from(s.clientBoxIds || []).sort().join(','), s.unsorted ? 'u' : ''].join('|');

@@ -472,3 +472,16 @@ tbody tr:hover td{background:#f8fafc}
 .cmb-main b{font-weight:600;overflow-wrap:anywhere}
 .cmb-label{width:160px;min-height:38px;font-size:14px}
 .cmb-row button{min-height:38px}
+/* Clients & Unsorted in the sidebar */
+.sb-dot{pointer-events:none}
+.sb-dot::after{content:"";width:5px;height:5px;border-radius:50%;background:#cbd5e1}
+.side nav .navlink.unsorted{margin-left:32px;padding-left:4px;color:var(--mu)}
+.side nav .navlink.unsorted.on{color:var(--co)}
+.sb-more{border:0;background:none;min-height:32px;padding:0 10px 0 36px;text-align:left;font-size:13.5px;color:var(--co);font-weight:500}
+.sb-more:hover{text-decoration:underline}
+.chip.cl{background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe;max-width:150px;overflow:hidden;text-overflow:ellipsis}
+.sortnow{min-height:38px;margin-right:8px}
+@media(min-width:761px){.shell.col .sb-more,.shell.col .navlink.unsorted{display:none}}
+.rule{display:grid;gap:6px;margin-top:8px;padding:10px;border:1px dashed #bfdbfe;border-radius:8px;background:#f8fbff}
+.rule button{min-height:34px;font-size:13.5px;justify-content:flex-start;text-align:left;overflow-wrap:anywhere;height:auto;padding:6px 10px}
+.cmb-sub{font-size:14px;font-weight:600;color:var(--ink);margin:6px 0 8px}

@@ -3,13 +3,36 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { sb } from '@/lib/supabase/client';
 import { useApp } from './Shell';
+import { cleanClientDomain } from '@/lib/domains';
 
 // "Email IDs" panel on a client's page in Contacts: which connected mailboxes
 // belong to this client. The sidebar groups those mailboxes under the client.
-export default function ClientMailboxes({ clientId, clientName }: { clientId: string; clientName: string }) {
-  const { me, mailboxes, reloadMailboxes, toast } = useApp();
+export default function ClientMailboxes({ clientId, clientName, domains: initialDomains }: { clientId: string; clientName: string; domains?: string[] | null }) {
+  const { me, mailboxes, reloadMailboxes, toast, refreshCounts } = useApp();
   const [pick, setPick] = useState('');
   const [busy, setBusy] = useState(false);
+  const [domains, setDomains] = useState<string[]>(initialDomains || []);
+  const [newDomain, setNewDomain] = useState('');
+
+  // Domains: every email from these domains is sorted to this client, in any mailbox.
+  const saveDomains = async (next: string[], msg: string) => {
+    setBusy(true);
+    const { error } = await sb().from('clients').update({ email_domains: next }).eq('id', clientId);
+    if (error) { setBusy(false); return toast('Could not save: ' + (error.message.includes('email_domains') ? 'run the database update 20261217140000_client_sorting.sql first' : error.message)); }
+    setDomains(next);
+    const { data: n } = await sb().rpc('sort_unsorted_threads', { p_client: clientId });
+    setBusy(false);
+    toast(msg + (n ? ` ${n} existing emails sorted to ${clientName}.` : ''));
+    refreshCounts();
+  };
+  const addDomain = (e: React.FormEvent) => {
+    e.preventDefault();
+    const d = cleanClientDomain(newDomain);
+    if (!d) return toast('Enter a company domain such as eldersberg.com (free providers like gmail.com can\u2019t be used; add the person instead).');
+    if (domains.includes(d)) return toast(`${d} is already added.`);
+    setNewDomain('');
+    saveDomains([...domains, d], `Emails from @${d} now go to ${clientName}.`);
+  };
   const admin = me && ['admin', 'partner'].includes(me.role);
   const linked = mailboxes.filter((m: any) => m.client_id === clientId);
   const free = mailboxes.filter((m: any) => m.client_id !== clientId);
@@ -26,8 +49,22 @@ export default function ClientMailboxes({ clientId, clientName }: { clientId: st
   return (
     <div className="panel">
       <div className="cmb-head">
-        <h3>Email IDs</h3>
-        {linked.some((m: any) => m.sync_enabled !== false) && <Link className="sm" href={`/triage?f=inbox&cl=${clientId}`}>Open in Triage</Link>}
+        <h3>Email sorting</h3>
+        <Link className="sm" href={`/triage?f=inbox&cl=${clientId}`}>Open in Triage</Link>
+      </div>
+      <p className="sm mu" style={{ marginTop: 0 }}>Emails from this client&apos;s people, its domains and its own email IDs are grouped under {clientName} in the sidebar, including mail that arrives in shared mailboxes like accounting@.</p>
+      <h4 className="cmb-sub">Email domains</h4>
+      <div className="btns" style={{ marginBottom: 8 }}>
+        {domains.length ? domains.map(d => (
+          <span key={d} className="chip">@{d}<button className="x" disabled={busy} onClick={() => saveDomains(domains.filter(x => x !== d), `@${d} removed.`)} aria-label={`Remove ${d}`}>×</button></span>
+        )) : <span className="mu sm">No domains yet.</span>}
+      </div>
+      <form className="row" onSubmit={addDomain} style={{ marginBottom: 14 }}>
+        <input value={newDomain} onChange={e => setNewDomain(e.target.value)} placeholder="e.g. company.com" aria-label="Add email domain" />
+        <button className="pri" disabled={busy || !newDomain.trim()}>Add domain</button>
+      </form>
+      <div className="cmb-head">
+        <h4 className="cmb-sub" style={{ margin: 0 }}>Email IDs</h4>
       </div>
       {linked.length ? linked.map((m: any) => (
         <div key={m.id} className="cmb-row">

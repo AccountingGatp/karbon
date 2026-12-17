@@ -7,6 +7,7 @@ import { Av, Ic, LabelChip, fut, rel, today } from './icons';
 import CreateWork from './CreateWork';
 import { decodeEntities } from '@/lib/text';
 import { cached, loadThread } from '@/lib/thread-cache';
+import { domainOf, PUBLIC_DOMAINS } from '@/lib/domains';
 
 const at9 = (days: number) => { const x = new Date(); x.setDate(x.getDate() + days); x.setHours(9, 0, 0, 0); return x; };
 const SNOOZE: Record<string, () => Date> = {
@@ -34,9 +35,10 @@ export async function moveThreads(ids: string[], dest: string) {
 
 // Client list for the timeline picker, shared by every opened email.
 let clientsCache: { at: number; p: Promise<any[]> } | null = null;
+export const forgetClients = () => { clientsCache = null; };
 function loadClients() {
   if (!clientsCache || Date.now() - clientsCache.at > 5 * 60_000) {
-    clientsCache = { at: Date.now(), p: sb().from('clients').select('id,name,kind,gstin').order('name').limit(5000).then(({ data }: any) => data || []) };
+    clientsCache = { at: Date.now(), p: sb().from('clients').select('*').order('name').limit(5000).then(({ data }: any) => data || []) };
   }
   return clientsCache.p;
 }
@@ -64,6 +66,9 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
   const [busy, setBusy] = useState(false);
   const [mk, setMk] = useState(false);
   const [side, setSide] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
+  const [ruleBusy, setRuleBusy] = useState(false);
+  const [knownSenders, setKnownSenders] = useState<Set<string>>(new Set());
 
   // Shows cached content at once, then refreshes quietly in the background.
   const load = useCallback(async () => {
@@ -149,6 +154,52 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
   };
 
   const client = clients.find(c => c.id === t.client_id);
+  const sender = (lastIn?.from_email || '').toLowerCase();
+  const senderDomain = domainOf(sender);
+  const pendingClient = pending ? clients.find(c => c.id === pending) : null;
+  const knownSender = !!client && (client.email?.toLowerCase() === sender || (client.email_domains || []).includes(senderDomain) || knownSenders.has(sender));
+
+  // Is this sender already one of the client's people? Then no need to offer a rule.
+  useEffect(() => {
+    if (!client?.id || !sender) return;
+    let alive = true;
+    sb().from('contacts').select('id').ilike('email', sender).eq('client_id', client.id).limit(1)
+      .then(({ data }: any) => { if (alive && data?.length) setKnownSenders(s => new Set(s).add(sender)); });
+    return () => { alive = false; };
+  }, [client?.id, sender]);
+
+  // Sort this email to a client, optionally remembering the sender or the whole domain
+  // so future (and other unsorted) mail goes there automatically.
+  const sortTo = async (target: any, kind: 'one' | 'sender' | 'domain') => {
+    setRuleBusy(true);
+    try {
+      if (kind === 'domain') {
+        const domains = Array.from(new Set([...(target.email_domains || []), senderDomain]));
+        const { error } = await sb().from('clients').update({ email_domains: domains }).eq('id', target.id);
+        if (error) throw error;
+        setClients(cs => cs.map(c => (c.id === target.id ? { ...c, email_domains: domains } : c)));
+      } else if (kind === 'sender') {
+        const { data: found } = await sb().from('contacts').select('id,client_id').ilike('email', sender).limit(1);
+        const { error } = found?.[0]
+          ? await sb().from('contacts').update({ client_id: target.id }).eq('id', found[0].id)
+          : await sb().from('contacts').insert({ name: lastIn?.from_name || sender, email: sender, client_id: target.id });
+        if (error) throw error;
+        setKnownSenders(s => new Set(s).add(sender));
+      }
+      if (kind !== 'one') forgetClients();
+      setPending(null);
+      if (t.client_id !== target.id) await upd({ client_id: target.id });
+      let more = 0;
+      if (kind !== 'one') { const { data } = await sb().rpc('sort_unsorted_threads', { p_client: target.id }); more = data || 0; }
+      toast(kind === 'one' ? `Sorted to ${target.name}`
+        : `Sorted to ${target.name}. ${kind === 'domain' ? 'Everything from @' + senderDomain : 'Future emails from ' + sender} will go there automatically` + (more ? ` (${more} more sorted now)` : '') + '.');
+      refreshCounts();
+    } catch (e: any) {
+      const m = String(e?.message || e);
+      toast('Could not sort: ' + (m.includes('email_domains') || m.includes('sort_unsorted') ? 'run the database update 20261217140000_client_sorting.sql first' : m));
+    } finally { setRuleBusy(false); }
+  };
+
   const mbx = mailboxes.find((m: any) => m.id === t.mailbox_id);
   const parts = Array.from(new Set([t.assignee, ...notes.map(n => n.author)].filter(p => p && p !== me?.id)));
   const pname = (id: string) => people.find(p => p.id === id)?.full_name || 'Someone';
@@ -188,7 +239,7 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
           {t.labels?.length > 0 && <div className="btns" style={{ marginBottom: 8 }}>{t.labels.map((l: string) => <LabelChip key={l} l={l} />)}</div>}
           <h3>{t.subject}</h3>
           <div className="btns">
-            {client ? <a className="chip" href={`/contacts?c=${client.id}`}>{client.name}</a> : <span className="chip">Not linked to a client</span>}
+            {client ? <a className="chip" href={`/contacts?c=${client.id}`}>{client.name}</a> : <span className="chip">Unsorted</span>}
             {t.work_items && <a className="chip" href={`/work?open=${t.work_items.id}`}><Ic k="brief" />{t.work_items.title}</a>}
             {t.folder === 'later' && t.snooze_until && <span className="chip"><Ic k="clock" />Returns {fut(t.snooze_until)}</span>}
           {mbx && <span className="chip" title="Mailbox"><Ic k="inbox" />{mbx.label || mbx.email}</span>}</div>
@@ -267,16 +318,36 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
         <select value={t.assignee || ''} onChange={e => upd({ assignee: e.target.value || null }, e.target.value ? 'Assigned to ' + pname(e.target.value) : 'Unassigned')} aria-label="Assign conversation">
           <option value="">Assign…</option>{people.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}
         </select>
-        <h4>Timelines</h4>
-        {client && <p style={{ marginBottom: 6 }}>On the <a href={`/contacts?c=${client.id}`}>{client.name}</a> timeline</p>}
-        <select value="" onChange={e => e.target.value && upd({ client_id: e.target.value }, 'Added to timeline')} aria-label="Add to timeline">
-          <option value="">{client ? 'Move to another timeline…' : 'Add to timeline…'}</option>
+        <h4>Client</h4>
+        {client ? <p style={{ marginBottom: 6 }}>Sorted to <a href={`/contacts?c=${client.id}`}>{client.name}</a></p> : <p className="mu" style={{ marginBottom: 6 }}>Not sorted to a client</p>}
+        <select value={pending || ''} onChange={e => setPending(e.target.value || null)} aria-label="Sort to client">
+          <option value="">{client ? 'Move to another client…' : 'Sort to client…'}</option>
           {clients.filter(c => c.id !== t.client_id).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
+        {pendingClient && (
+          <div className="rule" role="group" aria-label={`Sort to ${pendingClient.name}`}>
+            <span className="sm mu">Sort to <b>{pendingClient.name}</b>:</span>
+            <button className="pri" disabled={ruleBusy} onClick={() => sortTo(pendingClient, 'one')}>Just this email</button>
+            {sender && <button disabled={ruleBusy} onClick={() => sortTo(pendingClient, 'sender')}>This and all future emails from {sender}</button>}
+            {sender && senderDomain && !PUBLIC_DOMAINS.has(senderDomain) && (
+              <button disabled={ruleBusy} onClick={() => sortTo(pendingClient, 'domain')}>Everything from @{senderDomain}</button>
+            )}
+            <button className="lk" onClick={() => setPending(null)}>Cancel</button>
+          </div>
+        )}
+        {!pendingClient && client && sender && !knownSender && (
+          <div className="rule">
+            <span className="sm mu">Sort future emails to {client.name} automatically:</span>
+            <button disabled={ruleBusy} onClick={() => sortTo(client, 'sender')}>From {sender}</button>
+            {senderDomain && !PUBLIC_DOMAINS.has(senderDomain) && !(client.email_domains || []).includes(senderDomain) && (
+              <button disabled={ruleBusy} onClick={() => sortTo(client, 'domain')}>From everyone at @{senderDomain}</button>
+            )}
+          </div>
+        )}
         <h4>Visibility</h4>
         <p className="mu">{parts.length ? 'Shared with ' + parts.map(pname).join(', ') + '.' : 'There are no colleagues participating in this email conversation.'}</p>
         {client && <>
-          <h4>Client</h4><p><b>{client.name}</b><br /><span className="mu sm">{client.kind}{client.gstin ? ' · GSTIN ' + client.gstin : ''}</span></p>
+          <h4>Client details</h4><p><b>{client.name}</b><br /><span className="mu sm">{client.kind}{client.gstin ? ' · GSTIN ' + client.gstin : ''}</span></p>
           <h4>Open work</h4>{work.length ? work.map(w => <p key={w.id} style={{ margin: '0 0 6px' }}><a href={`/work?open=${w.id}`}>{w.title}</a></p>) : <p className="mu">None</p>}
         </>}
       </div></aside>

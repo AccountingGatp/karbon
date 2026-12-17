@@ -53,15 +53,25 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setMsg(''), 2800);
   }, []);
+  const namesFor = useRef<Set<string>>(new Set());
+  const loadClientNames = useCallback(async (ids: string[], replace = false) => {
+    const need = replace ? ids : ids.filter(id => !namesFor.current.has(id));
+    if (!need.length && !replace) return;
+    const { data: cs } = need.length ? await sb().from('clients').select('id,name').in('id', need) : { data: [] };
+    setMailboxClients(old => {
+      const map = new Map((replace ? [] : old).map((c: any) => [c.id, c]));
+      (cs || []).forEach((c: any) => map.set(c.id, c));
+      namesFor.current = new Set(map.keys());
+      return Array.from(map.values());
+    });
+  }, []);
   const reloadMailboxes = useCallback(async () => {
     const { data } = await sb().from('mailboxes').select('*').order('position').order('email');
     const list = data || [];
-    const ids = Array.from(new Set(list.map((m: any) => m.client_id).filter(Boolean)));
-    const { data: cs } = ids.length ? await sb().from('clients').select('id,name').in('id', ids).order('name') : { data: [] };
     setMailboxes(list);
-    setMailboxClients(cs || []);
+    await loadClientNames(Array.from(new Set([...list.map((m: any) => m.client_id).filter(Boolean), ...Array.from(namesFor.current)])) as string[], true);
     setMailboxesReady(true);
-  }, []);
+  }, [loadClientNames]);
 
   useEffect(() => {
     (async () => {
@@ -81,6 +91,10 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     window.addEventListener('focus', onFocus);
     return () => { sb().removeChannel(ch); clearInterval(iv); window.removeEventListener('focus', onFocus); };
   }, [refreshCounts, reloadMailboxes, router]);
+
+  // Names for clients that get sorted mail.
+  const countClientIds = Object.keys(counts?.clients || {}).sort().join(',');
+  useEffect(() => { if (countClientIds) loadClientNames(countClientIds.split(',')); }, [countClientIds, loadClientNames]);
 
   // Remember the collapsed sidebar and open groups; Ctrl/Cmd + K focuses search.
   useEffect(() => {
@@ -116,7 +130,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
 
   const enabled = useMemo(() => mailboxes.filter(m => m.sync_enabled !== false), [mailboxes]);
   const mbCount = (id: string) => counts?.mailboxes?.[id]?.inbox ?? '';
-  const scopeName = mb ? mbName(enabled.find(m => m.id === mb)) : g ? mailboxClients.find(x => x.id === g)?.name : '';
+  const scopeName = mb ? mbName(enabled.find(m => m.id === mb)) : g === 'none' ? 'Unsorted' : g ? mailboxClients.find(x => x.id === g)?.name : '';
   const title = onTriage ? (FOLDERS[f] || 'Triage') + (scopeName ? ` · ${scopeName}` : '')
     : onContacts ? contactViews.find(([k]) => k === contactTab)?.[1] || 'Contacts'
     : TITLES.find(([p]) => path.startsWith(p))?.[1] || '';
@@ -130,8 +144,18 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   );
 
   // Mailboxes are grouped by the client they are linked to in Contacts.
-  const grouped = mailboxClients.map(c => ({ ...c, boxes: enabled.filter(m => m.client_id === c.id) })).filter(c => c.boxes.length);
-  const loose = enabled.filter(m => !m.client_id || !mailboxClients.some(c => c.id === m.client_id));
+  // Clients in the sidebar: those with their own mailboxes, plus those with mail sorted to them in Triage.
+  const clientCounts: Record<string, number> = counts?.clients || {};
+  const names = useMemo(() => new Map(mailboxClients.map((c: any) => [c.id, c.name])), [mailboxClients]);
+  const grouped = useMemo(() => {
+    const ids = new Set<string>([...enabled.map((m: any) => m.client_id).filter(Boolean), ...Object.keys(clientCounts).filter(id => clientCounts[id] > 0)]);
+    return Array.from(ids).filter(id => names.has(id))
+      .map(id => ({ id, name: names.get(id), count: clientCounts[id] || 0, boxes: enabled.filter((m: any) => m.client_id === id) }))
+      .sort((a, b) => (b.count - a.count) || String(a.name).localeCompare(String(b.name)));
+  }, [enabled, clientCounts, names]);
+  const [showAllClients, setShowAllClients] = useState(false);
+  const shownClients = showAllClients || grouped.some(c => c.id === g) ? grouped : grouped.slice(0, 12);
+  const loose = enabled.filter((m: any) => !m.client_id || !names.has(m.client_id));
   const showMailboxes = enabled.length > 1 || grouped.length > 0;
 
   const ctx = useMemo(() => ({ me, people, counts, refreshCounts, toast, q, mailboxes, mailboxClients, mailboxesReady, reloadMailboxes }),
@@ -150,22 +174,28 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             {['later', 'low', 'scheduled', 'sent', 'cleared', 'drafts'].map(k =>
               nb(`/triage?f=${k}${scopeQs}`, FOLDERS[k], onTriage && f === k, ['later', 'scheduled', 'drafts'].includes(k) ? counts[k] ?? 0 : '', 'sub'))}
 
-            {showMailboxes && <div className="sb-head">Mailboxes</div>}
-            {showMailboxes && grouped.map(gr => {
-              const total = gr.boxes.reduce((s: number, m: any) => s + (Number(mbCount(m.id)) || 0), 0);
-              const isOpen = open[gr.id] ?? (g === gr.id || gr.boxes.some((m: any) => m.id === mb));
+            {grouped.length > 0 && <div className="sb-head">Clients</div>}
+            {shownClients.map(gr => {
+              const isOpen = gr.boxes.length > 0 && (open[gr.id] ?? (g === gr.id || gr.boxes.some((m: any) => m.id === mb)));
               return (
                 <div key={gr.id} className="sb-group">
                   <div className="sb-grow">
-                    <button className="sb-caret" onClick={() => toggleGroup(gr.id)} aria-expanded={!!isOpen} aria-label={`${isOpen ? 'Hide' : 'Show'} ${gr.name} mailboxes`}>
-                      <svg viewBox="0 0 24 24" className={'i ' + (isOpen ? 'rot' : '')} aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
-                    </button>
-                    {nb(`/triage?f=inbox&cl=${gr.id}`, gr.name, onTriage && g === gr.id && !mb, total || '', 'grp', '', 'g' + gr.id)}
+                    {gr.boxes.length ? (
+                      <button className="sb-caret" onClick={() => toggleGroup(gr.id)} aria-expanded={!!isOpen} aria-label={`${isOpen ? 'Hide' : 'Show'} ${gr.name} email IDs`}>
+                        <svg viewBox="0 0 24 24" className={'i ' + (isOpen ? 'rot' : '')} aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+                      </button>
+                    ) : <span className="sb-caret sb-dot" aria-hidden="true" />}
+                    {nb(`/triage?f=inbox&cl=${gr.id}`, gr.name, onTriage && g === gr.id && !mb, gr.count || '', 'grp', '', 'g' + gr.id)}
                   </div>
                   {isOpen && gr.boxes.map((m: any) => nb(`/triage?f=inbox&mb=${m.id}`, mbName(m), onTriage && mb === m.id, mbCount(m.id), 'sub box', '', 'm' + m.id))}
                 </div>
               );
             })}
+            {grouped.length > 12 && !grouped.some(c => c.id === g) && (
+              <button className="sb-more" onClick={() => setShowAllClients(s => !s)}>{showAllClients ? 'Show fewer clients' : `Show all ${grouped.length} clients`}</button>
+            )}
+            {showMailboxes && grouped.length > 0 && nb('/triage?f=inbox&cl=none', 'Unsorted', onTriage && g === 'none', counts.unsorted ?? '', 'grp unsorted', '', 'unsorted')}
+            {showMailboxes && loose.length > 0 && <div className="sb-head">Mailboxes</div>}
             {showMailboxes && loose.map(m => nb(`/triage?f=inbox&mb=${m.id}`, mbName(m), onTriage && mb === m.id, mbCount(m.id), 'sub box loose', '', 'm' + m.id))}
 
             <div className="sb-gap" />

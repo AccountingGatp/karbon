@@ -28,6 +28,7 @@ Throughout this guide, replace:
    - `supabase/migrations/20261217062055_contacts_directory.sql` (Contacts directory, client groups and saved segments)
    - `supabase/migrations/20261217100000_mailbox_groups.sql` (per-mailbox on/off switch and counts)
    - `supabase/migrations/20261217120000_mailbox_clients.sql` (link a client's email IDs to the client)
+   - `supabase/migrations/20261217140000_client_sorting.sql` (sort shared mailboxes like accounting@ into clients)
 
    Every migration is safe to run again. **Already live?** Just run the newest file you haven't run yet.
 3. In a new query, run this with **your** domain:
@@ -85,6 +86,7 @@ Do this while signed in with your **Workspace admin** account.
    | `GOOGLE_CLIENT_SECRET` | from step 2 |
    | `ALLOWED_DOMAIN` | `yourfirm.com` |
    | `NEXT_PUBLIC_ALLOWED_DOMAIN` | `yourfirm.com` |
+   | `AUTO_LOW_PRIORITY` | `true` (newsletters, alerts and no-reply mail go to Low priority instead of Triage; `false` keeps them in Triage) |
    | `ALLOWED_MAILBOX_DOMAINS` | optional: other domains whose mailboxes may be connected, comma separated (see below) |
    | `APP_URL` | your Vercel address, no trailing slash |
    | `CRON_SECRET` | a long random string (40+ characters) |
@@ -125,12 +127,20 @@ The **Sync now** button in Settings runs the same job on demand.
 4. Ask team members to open `APP_URL` and sign in with their own company Google accounts. They appear in **Settings → Team**, where you can set their role (admin, partner, manager or associate). Only admins and partners can connect mailboxes or change roles.
 5. Go to **Contacts → Add contact** and add your clients **with their email addresses**. New emails from those addresses are linked to the client automatically.
 
-### Choose which mailboxes show, and see a client's email IDs together
+### Keep a busy mailbox (like accounting@) under control
 
-- **Settings → Mailboxes:** use the **Show in Triage** switch. Off means the mailbox doesn't sync and its mail is hidden. Admins and partners can change it.
-- **Contacts → open the client (for example Eldersberg) → Email IDs:** add the client's connected mailboxes and give each a short name such as `AP`, `AR` or `Payroll`.
+Kaarbon sorts every email into a client automatically, so one shared mailbox doesn't become one big pile:
 
-The sidebar then shows **Mailboxes → Eldersberg** with one count for the client, and each email ID underneath with its own count. Click the client to see all of its mail together, or one ID to see only that mailbox. Mail from those IDs also appears on the client's Contacts page. Replies always go out from the mailbox the email arrived in.
+- **Clients in the sidebar:** each client with mail in Triage is listed with its own count. Click it to see only that client's mail, from any mailbox.
+- **How an email is matched to a client:** the sender is one of the client's people in Contacts, or the sender uses the client's own email address, or the sender's domain is one of the client's **email domains** (for example `eldersberg.com`). Free providers like gmail.com are never used as domains; add the person instead.
+- **Unsorted:** mail that matches no client waits here, so nothing is lost. Open an email, choose a client under **Client** in the right panel, then pick **Just this email**, **This and all future emails from this sender**, or **Everything from @domain**. Matching unsorted mail is sorted at the same time. **Sort into clients** at the top of Unsorted re-checks everything after you add domains or people in Contacts.
+- **Less noise:** newsletters, alerts and no-reply mail go to **Low priority** with an FYI label instead of Triage (`AUTO_LOW_PRIORITY`). For mail that is already in Triage, filter by **FYI**, select all and choose **Low priority**.
+
+**Contacts → open a client → Email sorting:**
+- **Email domains:** add domains such as `eldersberg.com`. Existing unsorted mail from them is sorted straight away.
+- **Email IDs:** link the client's own mailboxes (for example AP, AR, Payroll). They show under the client in the sidebar with their own counts.
+
+**Settings → Mailboxes:** use **Show in Triage** to switch a mailbox off. It then stops syncing and its mail is hidden.
 
 ### Mailboxes on another domain (for example a client's own email IDs)
 

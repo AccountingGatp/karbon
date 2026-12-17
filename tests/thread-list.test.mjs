@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inScope, compareThreads, mergeRows, nextSelection, scopeMailboxIds } from '../lib/thread-list.ts';
+import { inScope, compareThreads, mergeRows, nextSelection, scopeMailboxIds, buildScope, scopeKey } from '../lib/thread-list.ts';
 
 const S = (folder = 'inbox', ids = ['m1', 'm2']) => ({ folder, mailboxIds: new Set(ids) });
 const T = (id, at, extra = {}) => ({ id, mailbox_id: 'm1', folder: 'inbox', last_message_at: at, ...extra });
@@ -42,12 +42,29 @@ test('next selection moves down, then up at the end', () => {
   assert.equal(nextSelection(list, 'a', ['b']), 'a');
 });
 
-test('mailbox scope: all enabled, one client, one mailbox; disabled hidden', () => {
+test('mailbox scope: disabled mailboxes hidden, single mailbox view', () => {
   const mbs = [{ id: 'm1', client_id: 'g1' }, { id: 'm2', client_id: 'g1', sync_enabled: false }, { id: 'm3', client_id: null }];
   assert.deepEqual([...scopeMailboxIds(mbs)], ['m1', 'm3']);
-  assert.deepEqual([...scopeMailboxIds(mbs, 'g1')], ['m1']);
   assert.deepEqual([...scopeMailboxIds(mbs, null, 'm3')], ['m3']);
   assert.deepEqual([...scopeMailboxIds(mbs, null, 'm2')], []);
+});
+
+test('client view includes mail sorted to the client from the shared mailbox and its own mailboxes', () => {
+  const mbs = [{ id: 'own', client_id: 'eld' }, { id: 'acct', client_id: null }];
+  const s = buildScope(mbs, 'inbox', 'eld');
+  assert.equal(inScope(T('x', '1', { mailbox_id: 'acct', client_id: 'eld' }), s), true);  // sorted from accounting@
+  assert.equal(inScope(T('y', '1', { mailbox_id: 'own', client_id: null }), s), true);    // arrived in its own ID
+  assert.equal(inScope(T('z', '1', { mailbox_id: 'acct', client_id: 'other' }), s), false);
+  assert.equal(inScope(T('w', '1', { mailbox_id: 'acct', client_id: null }), s), false);
+});
+
+test('unsorted view shows only unsorted mail from mailboxes not linked to a client', () => {
+  const mbs = [{ id: 'own', client_id: 'eld' }, { id: 'acct', client_id: null }];
+  const s = buildScope(mbs, 'inbox', 'none');
+  assert.equal(inScope(T('a', '1', { mailbox_id: 'acct', client_id: null }), s), true);
+  assert.equal(inScope(T('b', '1', { mailbox_id: 'acct', client_id: 'eld' }), s), false); // sorting it removes it
+  assert.equal(inScope(T('c', '1', { mailbox_id: 'own', client_id: null }), s), false);
+  assert.notEqual(scopeKey(s), scopeKey(buildScope(mbs, 'inbox', 'eld')));
 });
 
 test('sorting puts undated threads last and is stable', () => {

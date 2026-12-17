@@ -1,22 +1,33 @@
 import { supabaseAdmin } from './supabase/server';
 import { gmailFor, hdr, htmlToText, parseAddr, parseList, walk } from './gmail';
 import { decodeEntities, looksAutomated } from './text';
+import { domainOf, PUBLIC_DOMAINS } from './domains';
 import { deliver } from './send';
 import { errorStatus, getInitialDays, LIVE_PAGE_SIZE, runMailboxBatch, type SyncResult } from './sync-engine';
 import { acquireSyncLease, releaseSyncLease, loadSyncState, saveSyncState, readSetting, writeSetting } from './sync-store';
 
 type DB = ReturnType<typeof supabaseAdmin>;
 
+// Which client does a sender belong to? A person in Contacts, the client's own
+// address, then the client's email domains (never a free provider like gmail.com).
 async function matchClient(db: DB, email?: string) {
-  if (!email) return null;
+  if (!email || !email.includes('@')) return null;
   const e = email.toLowerCase();
   const { data: c, error: contactsError } = await db.from('contacts').select('client_id').ilike('email', e).not('client_id', 'is', null).limit(1);
   if (contactsError) throw contactsError;
   if (c?.[0]?.client_id) return c[0].client_id;
   const { data: k, error: clientsError } = await db.from('clients').select('id').ilike('email', e).limit(1);
   if (clientsError) throw clientsError;
-  return k?.[0]?.id || null;
+  if (k?.[0]?.id) return k[0].id;
+  const d = domainOf(e);
+  if (!d || PUBLIC_DOMAINS.has(d)) return null;
+  const { data: byDomain, error: domainError } = await db.from('clients').select('id').contains('email_domains', [d]).order('name').limit(1);
+  if (domainError) { if (domainError.code === '42703') return null; throw domainError; } // before the client-sorting migration
+  return byDomain?.[0]?.id || null;
 }
+
+// Newsletters, alerts and no-reply mail skip Triage (set AUTO_LOW_PRIORITY=false to keep them in Triage).
+const autoLow = () => (process.env.AUTO_LOW_PRIORITY || 'true').toLowerCase() !== 'false';
 
 // Recompute the summary fields on a thread from its messages.
 export async function refreshThread(db: DB, id: string, opts: { inbound?: boolean; strict?: boolean } = {}) {
@@ -67,14 +78,15 @@ export async function importMessage(gmail: any, mb: any, id: string) {
 
   let { data: th, error: lookupError } = await db.from('threads').select('*').eq('mailbox_id', mb.id).eq('gmail_thread_id', m.threadId).maybeSingle();
   if (lookupError) throw lookupError;
+  const automated = !outbound && looksAutomated(from.email, {
+    listUnsubscribe: hdr(m, 'List-Unsubscribe'), precedence: hdr(m, 'Precedence'), autoSubmitted: hdr(m, 'Auto-Submitted')
+  });
   if (!th) {
     const client_id = await matchClient(db, outbound ? to[0] : from.email);
     const ins = await db.from('threads').insert({
       mailbox_id: mb.id, gmail_thread_id: m.threadId, subject, client_id,
-      folder: outbound ? 'cleared' : 'inbox', unread: !outbound, last_message_at: sentAt,
-      labels: !outbound && looksAutomated(from.email, {
-        listUnsubscribe: hdr(m, 'List-Unsubscribe'), precedence: hdr(m, 'Precedence'), autoSubmitted: hdr(m, 'Auto-Submitted')
-      }) ? ['FYI'] : []
+      folder: outbound ? 'cleared' : automated && autoLow() ? 'low' : 'inbox', unread: !outbound, last_message_at: sentAt,
+      labels: automated ? ['FYI'] : []
     }).select().single();
     if (ins.error && ins.error.code !== '23505') throw ins.error;
     th = ins.data;
@@ -84,6 +96,12 @@ export async function importMessage(gmail: any, mb: any, id: string) {
       th = existing.data;
     }
     if (!th) throw new Error('Unable to save Gmail conversation.');
+  }
+
+  // A reply from a known sender sorts an earlier unsorted conversation.
+  if (!th.client_id && !outbound) {
+    const cid = await matchClient(db, from.email);
+    if (cid) { const { error: sortError } = await db.from('threads').update({ client_id: cid }).eq('id', th.id).is('client_id', null); if (sortError) throw sortError; th.client_id = cid; }
   }
 
   const { error } = await db.from('messages').insert({

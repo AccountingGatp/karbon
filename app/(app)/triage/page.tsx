@@ -6,7 +6,7 @@ import { useApp } from '@/components/Shell';
 import { Av, Ic, LabelChip, fut, rel } from '@/components/icons';
 import ThreadPane, { destFolder, moveThreads, snoozeUntil } from '@/components/ThreadPane';
 import { decodeEntities } from '@/lib/text';
-import { inScope, mergeRows, nextSelection, scopeMailboxIds, type Scope } from '@/lib/thread-list';
+import { buildScope, inScope, mergeRows, nextSelection, scopeKey, type Scope } from '@/lib/thread-list';
 import { prefetchThread } from '@/lib/thread-cache';
 
 const FILTERS: Record<string, [string, (t: any, me: any) => boolean]> = {
@@ -43,9 +43,11 @@ function Triage() {
   const mbp = sp.get('mb');
   const { me, toast, refreshCounts, q, mailboxes, mailboxesReady } = useApp();
 
-  const mailboxIds = useMemo(() => scopeMailboxIds(mailboxes, g, mbp), [mailboxes, g, mbp]);
-  const idsKey = useMemo(() => Array.from(mailboxIds).sort().join(','), [mailboxIds]);
-  const scope: Scope = useMemo(() => ({ folder: f, mailboxIds }), [f, idsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const built = useMemo(() => buildScope(mailboxes, f, g, mbp), [mailboxes, f, g, mbp]);
+  const key = scopeKey(built);
+  const scope: Scope = useMemo(() => built, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mailboxIds = scope.mailboxIds;
+  const idsKey = Array.from(mailboxIds).sort().join(',');
   const scopeRef = useRef(scope); scopeRef.current = scope;
 
   const [rows, setRows] = useState<any[]>([]);
@@ -60,11 +62,16 @@ function Triage() {
 
   const query = useCallback((opts?: any) => {
     let qy = sb().from('threads').select(SELECT, opts).in('mailbox_id', idsKey ? idsKey.split(',') : []);
+    if (scope.unsorted) qy = qy.is('client_id', null);
+    else if (scope.clientId) {
+      const own = Array.from(scope.clientBoxIds || []);
+      qy = own.length ? qy.or(`client_id.eq.${scope.clientId},mailbox_id.in.(${own.join(',')})`) : qy.eq('client_id', scope.clientId);
+    }
     if (f === 'sent') qy = qy.eq('has_outbound', true);
     else if (f === 'drafts') qy = qy.neq('draft', '');
     else qy = qy.eq('folder', f);
     return qy.order('last_message_at', { ascending: false, nullsFirst: false }).order('id');
-  }, [f, idsKey]);
+  }, [f, idsKey, scope]);
 
   // Full load only when the folder or mailbox scope changes; quiet reloads keep the list on screen.
   const load = useCallback(async (quiet = false) => {
@@ -81,6 +88,15 @@ function Triage() {
 
   useEffect(() => { setChk([]); setRows([]); load(false); }, [load]);
   useEffect(() => { setSel(pre); }, [pre, f, g, mbp]);
+  const [sorting, setSorting] = useState(false);
+  const sortNow = async () => {
+    setSorting(true);
+    const { data, error } = await sb().rpc('sort_unsorted_threads', { p_client: null });
+    setSorting(false);
+    if (error) return toast('Could not sort: ' + (error.message.includes('sort_unsorted_threads') ? 'run the database update 20261217140000_client_sorting.sql first' : error.message));
+    toast(data ? `${data} emails sorted into clients` : 'Nothing new to sort. Add domains or people to clients in Contacts.');
+    load(true); refreshCounts();
+  };
 
   const loadMore = async () => {
     setMoreBusy(true);
@@ -144,7 +160,7 @@ function Triage() {
   const list = useMemo(() => all.filter(t => FILTERS[flt][1](t, me)), [all, flt, me]);
   const th = list.find(t => t.id === sel) || rows.find(t => t.id === sel) || null;
   const mbById = useMemo(() => new Map(mailboxes.map((m: any) => [m.id, m])), [mailboxes]);
-  const showMailboxTag = !mbp && mailboxIds.size > 1;
+  const showMailboxTag = !mbp && mailboxes.filter((m: any) => m.sync_enabled !== false).length > 1;
 
   // Warm the next email while the current one is read.
   useEffect(() => {
@@ -225,6 +241,7 @@ function Triage() {
           {Object.entries(FILTERS).map(([k, [l, fn]]) => <option key={k} value={k}>{firstLoad ? l : `${l} – ${k === 'all' ? shownTotal : all.filter(t => fn(t, me)).length}`}</option>)}
         </select>
         <span className="sp" />
+        {scope.unsorted && <button className="sortnow" onClick={sortNow} disabled={sorting}>{sorting ? 'Sorting…' : 'Sort into clients'}</button>}
         <div className="seg">
           <button className={view === 'list' ? 'on' : ''} onClick={() => setView('list')}>List</button>
           <button className={view === 'split' ? 'on' : ''} onClick={() => setView('split')}>Split</button>
@@ -250,7 +267,7 @@ function Triage() {
           {loading && !rows.length ? <SkeletonRows /> : noMailbox ? (
             <div className="empty"><div><p style={{ fontSize: 16, margin: '0 0 6px' }}>No mailbox is switched on here</p><p className="kb">An admin can turn mailboxes on in Settings → Mailboxes.</p></div></div>
           ) : list.length === 0 ? (
-            <div className="empty">{f === 'inbox' ? 'Triage is clear.' : 'Nothing here.'}</div>
+            <div className="empty">{scope.unsorted && f === 'inbox' ? <div><p style={{ fontSize: 16, margin: '0 0 6px' }}>Everything is sorted</p><p className="kb">New mail from unknown senders will appear here.</p></div> : f === 'inbox' ? 'Triage is clear.' : 'Nothing here.'}</div>
           ) : (
             <>
               {list.map(t => {
@@ -265,7 +282,8 @@ function Triage() {
                         <span className="tm">{f === 'later' && t.snooze_until ? 'Returns ' + fut(t.snooze_until) : t.last_message_at ? rel(t.last_message_at) : ''}</span></div>
                       <div className="r2">{t.subject}</div>
                       <div className="r3"><span className="sn">{f === 'drafts' ? 'Draft: ' + t.draft : decodeEntities(t.snippet)}</span>
-                        {showMailboxTag && mbx && <span className="chip mbx" title={mbx.email}>{mbx.label || mbx.email.split('@')[0]}</span>}
+                        {!scope.clientId && t.clients?.name ? <span className="chip cl" title="Client">{t.clients.name}</span>
+                          : showMailboxTag && mbx && <span className="chip mbx" title={mbx.email}>{mbx.label || mbx.email.split('@')[0]}</span>}
                         {t.pinned && <Ic k="book" />}{t.has_attachments && <Ic k="clip" />}{t.labels?.[0] && <LabelChip l={t.labels[0]} />}</div>
                     </div>
                   </div>
