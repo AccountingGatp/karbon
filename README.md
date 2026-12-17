@@ -48,3 +48,9 @@ The initial import and incremental Gmail history are paginated and resumable. Ea
 Apply `supabase/migrations/20261217062055_contacts_directory.sql` after the initial database migration. The Contacts workspace provides database-side search, sorting and 25/50/100-row pagination, separate people and organization views, owner/manager assignment filters, shared client groups, dynamic contact-type segments and reusable saved segments. The new tables use the existing team-member RLS model.
 
 Run `node --test tests/*.test.mjs` (Node.js 22.18+ or 24+) for synchronization and directory regression tests.
+
+### Mailbox groups and the live inbox
+
+Apply `supabase/migrations/20261217100000_mailbox_groups.sql`. It adds client mailbox groups, a per-mailbox on/off switch (`sync_enabled`) and per-mailbox Triage counts in `folder_counts()`. Mailboxes that are switched off are skipped by the sync and hidden from Triage.
+
+The Triage list updates in place: realtime changes are batched, re-read by id and merged (`lib/thread-list.ts`). Opened conversations are cached and the next one is prefetched (`lib/thread-cache.ts`). Moves are optimistic and roll back on error. `ALLOWED_MAILBOX_DOMAINS` lets mailboxes on other domains be connected (`lib/domains.ts`).

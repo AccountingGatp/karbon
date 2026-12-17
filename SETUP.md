@@ -24,7 +24,11 @@ Throughout this guide, replace:
    - Name: `kaarbon`
    - Region: **South Asia (Mumbai)**
    - Set a strong database password and save it somewhere safe.
-2. When the project is ready, open **SQL Editor → New query**, paste the whole of `supabase/migrations/0001_init.sql` and click **Run**. It should finish with "Success. No rows returned". Then run `supabase/migrations/20261217062055_contacts_directory.sql` in a new query to enable the paginated Contacts directory, client groups and saved segments.
+2. When the project is ready, open **SQL Editor → New query**, paste the whole of `supabase/migrations/0001_init.sql` and click **Run**. It should finish with "Success. No rows returned". Then run, each in a new query and in this order:
+   - `supabase/migrations/20261217062055_contacts_directory.sql` (Contacts directory, client groups and saved segments)
+   - `supabase/migrations/20261217100000_mailbox_groups.sql` (client mailbox groups and the per-mailbox on/off switch)
+
+   Every migration is safe to run again. **Already live?** Just run the newest file you haven't run yet.
 3. In a new query, run this with **your** domain:
    ```sql
    insert into public.app_settings (key, value) values ('allowed_domain', 'yourfirm.com');
@@ -80,6 +84,7 @@ Do this while signed in with your **Workspace admin** account.
    | `GOOGLE_CLIENT_SECRET` | from step 2 |
    | `ALLOWED_DOMAIN` | `yourfirm.com` |
    | `NEXT_PUBLIC_ALLOWED_DOMAIN` | `yourfirm.com` |
+   | `ALLOWED_MAILBOX_DOMAINS` | optional: other domains whose mailboxes may be connected, comma separated (see below) |
    | `APP_URL` | your Vercel address, no trailing slash |
    | `CRON_SECRET` | a long random string (40+ characters) |
    | `INITIAL_SYNC_DAYS` | `30` |
@@ -119,6 +124,23 @@ The **Sync now** button in Settings runs the same job on demand.
 4. Ask team members to open `APP_URL` and sign in with their own company Google accounts. They appear in **Settings → Team**, where you can set their role (admin, partner, manager or associate). Only admins and partners can connect mailboxes or change roles.
 5. Go to **Contacts → Add contact** and add your clients **with their email addresses**. New emails from those addresses are linked to the client automatically.
 
+### Choose which mailboxes show, and group them by client
+
+In **Settings → Mailboxes** (admins and partners):
+
+- **Sync and show:** switch a mailbox off to stop syncing it and hide its mail from Triage. Switch it back on at any time.
+- **Short name in sidebar:** for example `AP`, `AR` or `Payroll`.
+- **Client mailbox groups:** add a group (for example **Eldersberg**), link it to the client, then pick that group for each of its mailboxes.
+
+The sidebar then shows **Mailboxes → Eldersberg** with one count for the group, and each email ID underneath with its own count. Click a group to see all of its mail together, or one ID to see only that mailbox. Folders (Later, Cleared and so on) follow the group or ID you have selected. Replies always go out from the mailbox the email arrived in.
+
+### Mailboxes on another domain (for example a client's own email IDs)
+
+The Google app from step 2 is set to **Internal**, so it can only connect `@yourfirm.com` mailboxes. For IDs on another domain, choose one of these:
+
+1. **Forward into a firm mailbox (simplest):** in the client's mailbox, set Gmail to forward all mail to a firm address such as `eldersberg.ap@yourfirm.com`, and connect that address. Replies then go out from the firm address.
+2. **Connect the client's mailbox directly:** change the Google app's audience to **External**, add the client's addresses as **test users**, and set `ALLOWED_MAILBOX_DOMAINS=clientdomain.com` in Vercel. Note: while an External app is in **Testing**, Google expires its access every 7 days, and a mailbox must then be reconnected. For permanent access, the app must pass Google's verification for Gmail access, which can take weeks. Option 1 avoids this.
+
 ### If Workspace blocks the app
 
 If sign-in shows "This app is blocked" or "Access denied", go to **admin.google.com → Security → Access and data control → API controls → Manage third-party app access → Configure new app**, search for your OAuth Client ID and set it to **Trusted**.
@@ -134,6 +156,13 @@ If sign-in shows "This app is blocked" or "Access denied", go to **admin.google.
 - **Work board:** columns from Planned to Completed, drag and drop, checklists, recurring jobs (completing a monthly job creates next month's).
 - **Contacts:** people and organizations, each client's emails, work and timeline.
 - **My week:** your work due in the next 7 days and the emails you planned.
+
+### Smooth, live inbox
+
+- Emails open instantly: the subject and preview show at once while the full message loads, and the next email is preloaded.
+- New mail and teammates' changes slot into the list in place. The open email never resets, and the list never blanks or flashes.
+- Clear, snooze and other actions update the screen immediately and save in the background. If saving fails, the change is undone and a message explains why.
+- Large mailboxes load 100 conversations at a time, with **Load more** at the bottom.
 
 ### Not included yet (good next steps)
 

@@ -412,3 +412,55 @@ tbody tr:hover td{background:#f8fafc}
  .mh{flex-wrap:wrap}.mh .who{flex:1 1 calc(100% - 50px)}.mh .tm{margin-left:42px;padding-top:0}
  .tvb .ra{margin-right:0}
 }
+
+/* ---------- Smooth loading: skeleton placeholders ---------- */
+.sk{display:block;background:linear-gradient(90deg,#eef2f7 0%,#f6f8fb 40%,#eef2f7 80%);background-size:200% 100%;animation:sk 1.2s ease-in-out infinite;border-radius:6px}
+@keyframes sk{0%{background-position:100% 0}100%{background-position:-100% 0}}
+.sk-line{height:10px;margin:6px 0}
+.sk-line.w40{width:40%}.sk-line.w60{width:60%}.sk-line.w70{width:70%}.sk-line.w90{width:90%}
+.sk-av{width:30px;height:30px;border-radius:50%;flex:none}
+.sk-cb{width:18px;height:18px;border-radius:4px;flex:none}
+.sk-row{cursor:default}.sk-row:hover{background:none}
+.sk-msg .mh{border-bottom:1px solid var(--ln)}
+.sk-block{height:220px;margin-top:16px;border-radius:12px}
+.sk-page{padding:8px 0}
+.more{display:flex;justify-content:center;padding:14px}
+.more button{min-height:38px}
+/* rows: no jump when they change */
+.ml{contain:layout paint}
+.tl{overscroll-behavior:contain;scroll-behavior:auto}
+.tv{overscroll-behavior:contain}
+
+/* ---------- Sidebar: client mailbox groups ---------- */
+.sb-head{font-size:12.5px;font-weight:600;color:var(--mu);padding:12px 10px 4px}
+.sb-group{display:flex;flex-direction:column}
+.sb-grow{display:flex;align-items:center;gap:0}
+.sb-grow .navlink{flex:1;min-width:0}
+.sb-caret{width:28px;height:28px;min-height:28px;padding:0;border:0;background:none;border-radius:6px;display:grid;place-items:center;color:var(--mu);flex:none;margin-left:4px}
+.sb-caret:hover{background:var(--sbh)}
+.sb-caret .i{width:14px;height:14px;transition:transform .15s}
+.sb-caret .i.rot{transform:rotate(90deg)}
+.side nav .navlink.grp{padding-left:4px;font-weight:500}
+.side nav .navlink.grp .lbl,.side nav .navlink.box .lbl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side nav .navlink.box{padding-left:48px;min-height:34px;font-size:14px}
+.side nav .navlink.box.loose{padding-left:14px}
+.side nav .navlink.box.loose::before{content:"";width:6px;height:6px;border-radius:50%;background:#94a3b8;margin-right:10px;flex:none}
+.side nav .navlink.box.loose .l{flex:1;min-width:0}
+.side nav .navlink .l{min-width:0}
+@media(min-width:761px){.shell.col .sb-head,.shell.col .sb-group,.shell.col .navlink.box{display:none}}
+
+/* mailbox tag in the list when several mailboxes are shown */
+.chip.mbx{background:#f1f5f9;color:#334155;border-color:#e2e8f0;max-width:120px;overflow:hidden;text-overflow:ellipsis}
+
+/* ---------- Settings: switches and mailbox table ---------- */
+.switch{position:relative;display:inline-block;width:44px;height:26px;flex:none}
+.switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:1}
+.switch span{position:absolute;inset:0;background:#cbd5e1;border-radius:99px;transition:background .18s}
+.switch span::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.25);transition:transform .18s}
+.switch input:checked+span{background:var(--co)}
+.switch input:checked+span::after{transform:translateX(18px)}
+.switch input:focus-visible+span{outline:2px solid var(--ring);outline-offset:2px}
+.mbx-table td{vertical-align:middle}
+.mbx-table input,.mbx-table select{min-height:38px;font-size:14px;min-width:140px}
+.mbx-table tr.off td{color:var(--mu)}
+.mbx-table tr.off b{font-weight:500}

@@ -196,7 +196,8 @@ export async function runTick() {
 
     const { data: mbs, error: mailboxesError } = await db.from('mailboxes').select('*').order('id');
     if (mailboxesError) throw mailboxesError;
-    const all = mbs || [];
+    // Mailboxes switched off in Settings are not synced (missing column = on, before the migration).
+    const all = (mbs || []).filter((m: any) => m.sync_enabled !== false);
     const cursor = await readSetting(db, 'gmail_sync:mailbox_cursor');
     const pos = cursor ? all.findIndex(m => m.id === cursor) : -1;
     const ordered = [...all.slice(pos + 1), ...all.slice(0, pos + 1)];

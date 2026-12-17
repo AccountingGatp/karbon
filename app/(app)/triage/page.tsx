@@ -2,11 +2,12 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { sb } from '@/lib/supabase/client';
-import { FOLDERS } from '@/lib/templates';
 import { useApp } from '@/components/Shell';
 import { Av, Ic, LabelChip, fut, rel } from '@/components/icons';
-import ThreadPane, { moveThreads } from '@/components/ThreadPane';
+import ThreadPane, { destFolder, moveThreads, snoozeUntil } from '@/components/ThreadPane';
 import { decodeEntities } from '@/lib/text';
+import { inScope, mergeRows, nextSelection, scopeMailboxIds, type Scope } from '@/lib/thread-list';
+import { prefetchThread } from '@/lib/thread-cache';
 
 const FILTERS: Record<string, [string, (t: any, me: any) => boolean]> = {
   all: ['All', () => true],
@@ -18,94 +19,210 @@ const FILTERS: Record<string, [string, (t: any, me: any) => boolean]> = {
   mine: ['Assigned to me', (t, me) => t.assignee === me?.id],
   pin: ['Bookmarked', t => t.pinned]
 };
+const SELECT = '*, clients(id,name), work_items(id,title)';
+const PAGE = 100;
+
+function SkeletonRows() {
+  return (
+    <div aria-busy="true" aria-label="Loading emails">
+      {Array.from({ length: 8 }).map((_, i) => (
+        <div key={i} className="ml sk-row">
+          <span className="sk sk-cb" /><span className="sk sk-av" />
+          <div className="mb"><div className="sk sk-line w60" /><div className="sk sk-line w90" /><div className="sk sk-line w70" /></div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function Triage() {
   const sp = useSearchParams();
   const f = sp.get('f') || 'inbox';
   const pre = sp.get('id');
-  const { me, toast, refreshCounts, q } = useApp();
+  const g = sp.get('g');
+  const mbp = sp.get('mb');
+  const { me, toast, refreshCounts, q, mailboxes, mailboxesReady } = useApp();
+
+  const mailboxIds = useMemo(() => scopeMailboxIds(mailboxes, g, mbp), [mailboxes, g, mbp]);
+  const idsKey = useMemo(() => Array.from(mailboxIds).sort().join(','), [mailboxIds]);
+  const scope: Scope = useMemo(() => ({ folder: f, mailboxIds }), [f, idsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const scopeRef = useRef(scope); scopeRef.current = scope;
+
   const [rows, setRows] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [sel, setSel] = useState<string | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const [sel, setSel] = useState<string | null>(pre);
   const [flt, setFlt] = useState('all');
   const [view, setView] = useState<'split' | 'list'>('split');
   const [chk, setChk] = useState<string[]>([]);
-  const timer = useRef<any>(null);
+  const rowsRef = useRef<any[]>([]); rowsRef.current = rows;
 
-  const load = useCallback(async () => {
-    let qy = sb().from('threads').select('*, clients(id,name), work_items(id,title)').order('last_message_at', { ascending: false, nullsFirst: false }).limit(300);
+  const query = useCallback((opts?: any) => {
+    let qy = sb().from('threads').select(SELECT, opts).in('mailbox_id', idsKey ? idsKey.split(',') : []);
     if (f === 'sent') qy = qy.eq('has_outbound', true);
     else if (f === 'drafts') qy = qy.neq('draft', '');
     else qy = qy.eq('folder', f);
-    const { data, error } = await qy;
-    if (error) toast('Could not load emails: ' + error.message);
-    setRows(data || []);
-    setLoading(false);
-  }, [f, toast]);
+    return qy.order('last_message_at', { ascending: false, nullsFirst: false }).order('id');
+  }, [f, idsKey]);
 
-  useEffect(() => { setLoading(true); setSel(pre); setChk([]); load(); }, [load, pre]);
+  // Full load only when the folder or mailbox scope changes; quiet reloads keep the list on screen.
+  const load = useCallback(async (quiet = false) => {
+    if (!mailboxesReady) return;
+    if (!idsKey) { setRows([]); setTotal(0); setLoading(false); return; }
+    if (!quiet) setLoading(true);
+    const size = Math.max(PAGE, quiet ? rowsRef.current.length : 0);
+    const { data, error, count } = await query({ count: 'exact' }).range(0, size - 1);
+    if (error) { toast('Could not load emails: ' + error.message); setLoading(false); return; }
+    setRows(data || []);
+    setTotal(count ?? (data || []).length);
+    setLoading(false);
+  }, [mailboxesReady, idsKey, query, toast]);
+
+  useEffect(() => { setChk([]); setRows([]); load(false); }, [load]);
+  useEffect(() => { setSel(pre); }, [pre, f, g, mbp]);
+
+  const loadMore = async () => {
+    setMoreBusy(true);
+    const from = rowsRef.current.length;
+    const { data, error } = await query().range(from, from + PAGE - 1);
+    setMoreBusy(false);
+    if (error) return toast('Could not load more: ' + error.message);
+    setRows(rs => mergeRows(rs, data || [], scopeRef.current));
+  };
+
+  // Live updates: changed conversations are re-read in one small batch and merged in place.
   useEffect(() => {
-    const ch = sb().channel('triage-' + f).on('postgres_changes', { event: '*', schema: 'public', table: 'threads' }, () => {
-      clearTimeout(timer.current); timer.current = setTimeout(load, 400);
-    }).subscribe();
-    return () => { sb().removeChannel(ch); };
-  }, [f, load]);
+    if (!mailboxesReady) return;
+    const pending = new Set<string>();
+    const removed = new Set<string>();
+    let timer: any;
+    const flush = async () => {
+      const ids = Array.from(pending); pending.clear();
+      const gone = Array.from(removed); removed.clear();
+      let fresh: any[] = [];
+      if (ids.length) {
+        const { data } = await sb().from('threads').select(SELECT).in('id', ids);
+        fresh = data || [];
+        const got = new Set(fresh.map(r => r.id));
+        ids.forEach(id => { if (!got.has(id)) gone.push(id); });
+      }
+      setRows(rs => {
+        const before = new Set(rs.map(r => r.id));
+        const next = mergeRows(rs, fresh, scopeRef.current, gone);
+        const after = new Set(next.map(r => r.id));
+        let delta = 0;
+        after.forEach(id => { if (!before.has(id)) delta++; });
+        before.forEach(id => { if (!after.has(id)) delta--; });
+        if (delta) setTotal(t => Math.max(next.length, t + delta));
+        return next;
+      });
+    };
+    const ch = sb().channel('triage-live-' + Math.random().toString(36).slice(2))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'threads' }, (p: any) => {
+        const row = p.new && p.new.id ? p.new : null;
+        const id = row?.id || p.old?.id;
+        if (!id) return;
+        if (p.eventType === 'DELETE') removed.add(id);
+        else if (scopeRef.current.mailboxIds.has(row.mailbox_id) || rowsRef.current.some(r => r.id === id)) pending.add(id);
+        else return;
+        clearTimeout(timer); timer = setTimeout(flush, 300);
+      })
+      .subscribe();
+    // Self-heal if the connection dropped while the tab was in the background.
+    const onFocus = () => load(true);
+    window.addEventListener('focus', onFocus);
+    const iv = setInterval(() => { if (document.visibilityState === 'visible') load(true); }, 120000);
+    return () => { clearTimeout(timer); sb().removeChannel(ch); window.removeEventListener('focus', onFocus); clearInterval(iv); };
+  }, [mailboxesReady, load]);
 
   const all = useMemo(() => rows.filter(t => {
     if (!q) return true;
     const s = [t.subject, t.snippet, t.clients?.name, ...(t.participants || [])].join(' ').toLowerCase();
     return s.includes(q.toLowerCase());
   }), [rows, q]);
-  const list = all.filter(t => FILTERS[flt][1](t, me));
-  const th = list.find(t => t.id === sel) || null;
+  const list = useMemo(() => all.filter(t => FILTERS[flt][1](t, me)), [all, flt, me]);
+  const th = list.find(t => t.id === sel) || rows.find(t => t.id === sel) || null;
+  const mbById = useMemo(() => new Map(mailboxes.map((m: any) => [m.id, m])), [mailboxes]);
+  const showMailboxTag = !mbp && mailboxIds.size > 1;
 
-  const open = async (t: any) => {
+  // Warm the next email while the current one is read.
+  useEffect(() => {
+    const i = list.findIndex(t => t.id === sel);
+    if (i >= 0) prefetchThread(list[i + 1]?.id);
+  }, [sel, list]);
+
+  const patch = useCallback((id: string, p: any) => {
+    const cur = rowsRef.current.find(r => r.id === id);
+    if (!cur) return;
+    const merged = { ...cur, ...p };
+    if (!inScope(merged, scopeRef.current) && sel === id) setSel(nextSelection(list, sel, [id]));
+    setRows(rs => mergeRows(rs, [merged], scopeRef.current));
+  }, [list, sel]);
+
+  const refreshRow = useCallback(async (id: string) => {
+    const { data } = await sb().from('threads').select(SELECT).eq('id', id).maybeSingle();
+    setRows(rs => mergeRows(rs, data ? [data] : [], scopeRef.current, data ? [] : [id]));
+  }, []);
+
+  const open = (t: any) => {
     setSel(t.id);
     if (view === 'list') setView('split');
     if (t.unread) {
       setRows(rs => rs.map(r => (r.id === t.id ? { ...r, unread: false } : r)));
-      await sb().from('threads').update({ unread: false }).eq('id', t.id);
-      refreshCounts();
+      sb().from('threads').update({ unread: false }).eq('id', t.id).then(() => refreshCounts());
     }
   };
 
-  const nextAfter = (ids: string[]) => {
-    if (!sel || !ids.includes(sel)) return sel;
-    const i = list.findIndex(t => t.id === sel);
-    return [...list.slice(i + 1), ...list.slice(0, Math.max(i, 0)).reverse()].find(t => !ids.includes(t.id))?.id || null;
-  };
+  // Optimistic move: rows leave at once, the next email opens, the database follows.
+  const doMove = useCallback(async (ids: string[], dest: string) => {
+    const snapshot = rowsRef.current;
+    const folder = destFolder(dest);
+    const until = snoozeUntil(dest);
+    const changes = snapshot.filter(r => ids.includes(r.id)).map(r => ({ ...r, folder, snooze_until: until }));
+    if (sel && ids.includes(sel) && changes.some(r => !inScope(r, scopeRef.current))) setSel(nextSelection(list, sel, ids));
+    setRows(rs => mergeRows(rs, changes, scopeRef.current));
+    setChk([]);
+    try { toast(await moveThreads(ids, dest)); }
+    catch (e: any) { setRows(snapshot); toast('Could not move: ' + (e?.message || 'network error')); }
+    refreshCounts();
+  }, [list, sel, toast, refreshCounts]);
 
   const bulk = async (dest: string) => {
-    if (dest === 'read') { await sb().from('threads').update({ unread: false }).in('id', chk); toast('Marked read'); }
-    else { const n = nextAfter(chk); toast(await moveThreads(chk, dest)); setSel(n); }
-    setChk([]); load(); refreshCounts();
+    if (dest === 'read') {
+      const ids = chk;
+      setRows(rs => rs.map(r => (ids.includes(r.id) ? { ...r, unread: false } : r)));
+      setChk([]);
+      const { error } = await sb().from('threads').update({ unread: false }).in('id', ids);
+      toast(error ? 'Could not mark read: ' + error.message : 'Marked read');
+      refreshCounts();
+    } else doMove(chk, dest);
   };
 
-  const onMoved = (ids: string[]) => { const n = nextAfter(ids); setSel(n); load(); refreshCounts(); };
-
-  // keyboard: j/k move, e clear, r reply handled in pane
+  // keyboard: j/k move, e clear (r reply is handled in the email pane)
   useEffect(() => {
-    const h = async (e: KeyboardEvent) => {
+    const h = (e: KeyboardEvent) => {
       const tg = e.target as HTMLElement;
-      if (tg.closest('input,textarea,select') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (tg.closest('input,textarea,select,[contenteditable=true]') || e.metaKey || e.ctrlKey || e.altKey) return;
       const i = list.findIndex(t => t.id === sel);
       if (e.key === 'j' || e.key === 'k') {
         const t = list[Math.max(0, Math.min(list.length - 1, i + (e.key === 'j' ? 1 : -1)))];
-        if (t) open(t);
-      } else if (e.key === 'e' && sel) {
-        toast(await moveThreads([sel], 'cleared')); onMoved([sel]);
-      }
+        if (t) { open(t); document.querySelector(`[data-row="${t.id}"]`)?.scrollIntoView({ block: 'nearest' }); }
+      } else if (e.key === 'e' && sel && f !== 'cleared') doMove([sel], 'cleared');
     };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
   });
 
   const n = chk.length;
+  const shownTotal = Math.max(total, rows.length);
+  const noMailbox = mailboxesReady && !idsKey;
+  const firstLoad = (loading || !mailboxesReady) && !rows.length;
   return (
     <div className="tg">
       <div className="tgh">
         <select className="big" value={flt} onChange={e => { setFlt(e.target.value); setChk([]); }} aria-label="Filter conversations">
-          {Object.entries(FILTERS).map(([k, [l, fn]]) => <option key={k} value={k}>{l} – {all.filter(t => fn(t, me)).length}</option>)}
+          {Object.entries(FILTERS).map(([k, [l, fn]]) => <option key={k} value={k}>{firstLoad ? l : `${l} – ${k === 'all' ? shownTotal : all.filter(t => fn(t, me)).length}`}</option>)}
         </select>
         <span className="sp" />
         <div className="seg">
@@ -126,29 +243,42 @@ function Triage() {
           </div>
         )}
         <span className="sp" />
-        <span className="mu">{list.length ? `1–${list.length} of ${list.length}` : '0 of 0'}</span>
+        <span className="mu">{firstLoad ? '' : list.length ? `1–${list.length} of ${flt === 'all' && !q ? shownTotal : list.length}` : '0 of 0'}</span>
       </div>
       <div className={`tgm ${view} ${th ? 'has' : ''}`}>
         <div className="tl">
-          {loading ? <div className="loading">Loading emails…</div> : list.length === 0 ? (
+          {loading && !rows.length ? <SkeletonRows /> : noMailbox ? (
+            <div className="empty"><div><p style={{ fontSize: 16, margin: '0 0 6px' }}>No mailbox is switched on here</p><p className="kb">An admin can turn mailboxes on in Settings → Mailboxes.</p></div></div>
+          ) : list.length === 0 ? (
             <div className="empty">{f === 'inbox' ? 'Triage is clear.' : 'Nothing here.'}</div>
-          ) : list.map(t => (
-            <div key={t.id} className={`ml ${t.id === sel ? 'on' : ''} ${t.unread ? 'un' : ''}`} onClick={() => open(t)}>
-              <input type="checkbox" aria-label="Select conversation" checked={chk.includes(t.id)} onClick={e => e.stopPropagation()}
-                onChange={e => setChk(c => (e.target.checked ? [...c, t.id] : c.filter(x => x !== t.id)))} />
-              <Av name={(t.participants || []).find((p: string) => p !== 'Me') || me?.full_name || 'Me'} />
-              <div className="mb">
-                <div className="r1"><b>{(t.participants || []).join(', ') || '—'}</b>{t.message_count > 1 && <span className="mu">{t.message_count}</span>}
-                  <span className="tm">{f === 'later' && t.snooze_until ? 'Returns ' + fut(t.snooze_until) : t.last_message_at ? rel(t.last_message_at) : ''}</span></div>
-                <div className="r2">{t.subject}</div>
-                <div className="r3"><span className="sn">{f === 'drafts' ? 'Draft: ' + t.draft : decodeEntities(t.snippet)}</span>
-                  {t.pinned && <Ic k="book" />}{t.has_attachments && <Ic k="clip" />}{t.labels?.[0] && <LabelChip l={t.labels[0]} />}</div>
-              </div>
-            </div>
-          ))}
+          ) : (
+            <>
+              {list.map(t => {
+                const mbx: any = mbById.get(t.mailbox_id);
+                return (
+                  <div key={t.id} data-row={t.id} className={`ml ${t.id === sel ? 'on' : ''} ${t.unread ? 'un' : ''}`} onClick={() => open(t)} onMouseEnter={() => prefetchThread(t.id)}>
+                    <input type="checkbox" aria-label="Select conversation" checked={chk.includes(t.id)} onClick={e => e.stopPropagation()}
+                      onChange={e => setChk(c => (e.target.checked ? [...c, t.id] : c.filter(x => x !== t.id)))} />
+                    <Av name={(t.participants || []).find((p: string) => p !== 'Me') || me?.full_name || 'Me'} />
+                    <div className="mb">
+                      <div className="r1"><b>{(t.participants || []).join(', ') || '—'}</b>{t.message_count > 1 && <span className="mu">{t.message_count}</span>}
+                        <span className="tm">{f === 'later' && t.snooze_until ? 'Returns ' + fut(t.snooze_until) : t.last_message_at ? rel(t.last_message_at) : ''}</span></div>
+                      <div className="r2">{t.subject}</div>
+                      <div className="r3"><span className="sn">{f === 'drafts' ? 'Draft: ' + t.draft : decodeEntities(t.snippet)}</span>
+                        {showMailboxTag && mbx && <span className="chip mbx" title={mbx.email}>{mbx.label || mbx.email.split('@')[0]}</span>}
+                        {t.pinned && <Ic k="book" />}{t.has_attachments && <Ic k="clip" />}{t.labels?.[0] && <LabelChip l={t.labels[0]} />}</div>
+                    </div>
+                  </div>
+                );
+              })}
+              {rows.length < total && !q && flt === 'all' && (
+                <div className="more"><button onClick={loadMore} disabled={moreBusy}>{moreBusy ? 'Loading…' : `Load ${Math.min(PAGE, total - rows.length)} more`}</button></div>
+              )}
+            </>
+          )}
         </div>
         {view === 'split' && (th
-          ? <ThreadPane key={th.id} t={th} onChanged={load} onMoved={onMoved} onBack={() => setSel(null)} />
+          ? <ThreadPane key={th.id} t={th} onPatch={patch} onMove={doMove} onRefresh={refreshRow} onBack={() => setSel(null)} />
           : <><div className="tv"><div className="empty"><div><p style={{ fontSize: 17, margin: '0 0 6px' }}>No conversation selected</p><p className="kb">Shortcuts: j and k to move, e to clear, r to reply</p></div></div></div><aside className="tc"><div className="empty">Details appear here</div></aside></>)}
       </div>
     </div>

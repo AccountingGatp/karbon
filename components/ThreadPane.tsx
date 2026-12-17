@@ -6,6 +6,7 @@ import { useApp } from './Shell';
 import { Av, Ic, LabelChip, fut, rel, today } from './icons';
 import CreateWork from './CreateWork';
 import { decodeEntities } from '@/lib/text';
+import { cached, loadThread } from '@/lib/thread-cache';
 
 const at9 = (days: number) => { const x = new Date(); x.setDate(x.getDate() + days); x.setHours(9, 0, 0, 0); return x; };
 const SNOOZE: Record<string, () => Date> = {
@@ -14,21 +15,45 @@ const SNOOZE: Record<string, () => Date> = {
   nw: () => { const x = new Date(); return at9(((8 - x.getDay()) % 7) || 7); }
 };
 
+// The folder a move sends conversations to (snoozes go to Later).
+export const destFolder = (dest: string) => (SNOOZE[dest] ? 'later' : dest);
+export const snoozeUntil = (dest: string) => (SNOOZE[dest] ? SNOOZE[dest]().toISOString() : null);
+
 export async function moveThreads(ids: string[], dest: string) {
   const lb = ids.length > 1 ? `${ids.length} conversations` : 'Conversation';
   if (SNOOZE[dest]) {
     const until = SNOOZE[dest]();
-    await sb().from('threads').update({ folder: 'later', snooze_until: until.toISOString() }).in('id', ids);
+    const { error } = await sb().from('threads').update({ folder: 'later', snooze_until: until.toISOString() }).in('id', ids);
+    if (error) throw error;
     return `${lb} snoozed until ${fut(until.getTime())}`;
   }
-  await sb().from('threads').update({ folder: dest, snooze_until: null }).in('id', ids);
+  const { error } = await sb().from('threads').update({ folder: dest, snooze_until: null }).in('id', ids);
+  if (error) throw error;
   return dest === 'cleared' ? `${lb} cleared` : dest === 'low' ? `${lb} moved to Low priority` : `${lb} moved to Triage`;
 }
 
-export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; onChanged: () => void; onMoved: (ids: string[]) => void; onBack: () => void }) {
-  const { me, people, toast, refreshCounts } = useApp();
-  const [msgs, setMsgs] = useState<any[]>([]);
-  const [notes, setNotes] = useState<any[]>([]);
+// Client list for the timeline picker, shared by every opened email.
+let clientsCache: { at: number; p: Promise<any[]> } | null = null;
+function loadClients() {
+  if (!clientsCache || Date.now() - clientsCache.at > 5 * 60_000) {
+    clientsCache = { at: Date.now(), p: sb().from('clients').select('id,name,kind,gstin').order('name').limit(5000).then(({ data }: any) => data || []) };
+  }
+  return clientsCache.p;
+}
+
+type PaneProps = {
+  t: any; onBack: () => void;
+  onPatch: (id: string, patch: any) => void;           // instant local update
+  onMove: (ids: string[], dest: string) => void;       // optimistic move with next selection
+  onRefresh: (id: string) => void;                     // re-read this conversation's row
+};
+
+export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: PaneProps) {
+  const { me, people, toast, refreshCounts, mailboxes } = useApp();
+  const first = cached(t.id);
+  const [msgs, setMsgs] = useState<any[]>(first?.msgs || []);
+  const [notes, setNotes] = useState<any[]>(first?.notes || []);
+  const [loaded, setLoaded] = useState(!!first);
   const [clients, setClients] = useState<any[]>([]);
   const [work, setWork] = useState<any[]>([]);
   const [exp, setExp] = useState<Record<string, boolean>>({});
@@ -40,18 +65,19 @@ export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; 
   const [mk, setMk] = useState(false);
   const [side, setSide] = useState(false);
 
+  // Shows cached content at once, then refreshes quietly in the background.
   const load = useCallback(async () => {
-    const [m, c] = await Promise.all([
-      sb().from('messages').select('*').eq('thread_id', t.id).order('sent_at'),
-      sb().from('thread_comments').select('*').eq('thread_id', t.id).order('created_at')
-    ]);
-    setMsgs(m.data || []); setNotes(c.data || []);
-  }, [t.id]);
+    try {
+      const e = await loadThread(t.id);
+      setMsgs(e.msgs); setNotes(e.notes); setLoaded(true);
+    } catch (err: any) {
+      setLoaded(true);
+      toast('Could not load this email: ' + (err?.message || 'network error'));
+    }
+  }, [t.id, toast]);
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => {
-    sb().from('clients').select('id,name,kind,gstin').order('name').then(({ data }: any) => setClients(data || []));
-  }, []);
+  useEffect(() => { let alive = true; loadClients().then(c => { if (alive) setClients(c); }); return () => { alive = false; }; }, []);
   useEffect(() => {
     if (!t.client_id) { setWork([]); return; }
     sb().from('work_items').select('id,title,status,due_date').eq('client_id', t.client_id).neq('status', 'done').order('due_date').then(({ data }: any) => setWork(data || []));
@@ -68,13 +94,15 @@ export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; 
   const ext = Array.from(new Set(sent.filter(m => !m.is_outbound).map(m => m.from_email)));
   const lastIn = [...sent].reverse().find(m => !m.is_outbound);
 
+  // Optimistic: the screen changes at once; the database confirms in the background.
   const upd = async (patch: any, msg?: string) => {
+    onPatch(t.id, patch);
     const { error } = await sb().from('threads').update(patch).eq('id', t.id);
-    if (error) return toast('Could not save: ' + error.message);
+    if (error) { toast('Could not save: ' + error.message); onRefresh(t.id); return; }
     if (msg) toast(msg);
-    onChanged(); refreshCounts();
+    refreshCounts();
   };
-  const move = async (dest: string) => { toast(await moveThreads([t.id], dest)); onMoved([t.id]); };
+  const move = (dest: string) => onMove([t.id], dest);
 
   const startCompose = (mode: 'reply' | 'all' | 'fwd' | 'note') => {
     setCmp(mode);
@@ -105,7 +133,9 @@ export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; 
     if (!r.ok) return toast(j.error || 'Sending failed');
     toast(action === 'sched' ? 'Scheduled for tomorrow 9:00' : action === 'sendclr' ? 'Sent and cleared' : 'Sent');
     setCmp(null); setBody('');
-    if (action === 'send') { load(); onChanged(); } else onMoved([t.id]);
+    load();
+    if (action === 'send') onRefresh(t.id);
+    else onPatch(t.id, { folder: action === 'sched' ? 'scheduled' : 'cleared', draft: '' });
     refreshCounts();
   };
 
@@ -119,6 +149,7 @@ export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; 
   };
 
   const client = clients.find(c => c.id === t.client_id);
+  const mbx = mailboxes.find((m: any) => m.id === t.mailbox_id);
   const parts = Array.from(new Set([t.assignee, ...notes.map(n => n.author)].filter(p => p && p !== me?.id)));
   const pname = (id: string) => people.find(p => p.id === id)?.full_name || 'Someone';
 
@@ -144,7 +175,7 @@ export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; 
           <button className={'ib ' + (t.my_week ? 'on' : '')} title="Add to My Week" aria-label="Add to My Week" onClick={() => upd({ my_week: t.my_week ? null : today() }, t.my_week ? 'Removed from My Week' : 'Added to My Week')}><Ic k="todo" /></button>
           <details className="mn2"><summary className="ib" title="More" aria-label="More actions"><Ic k="more" /></summary>
             <div className="menu">
-              <button onClick={async () => { await upd({ unread: true }, 'Marked unread'); onBack(); }}>Mark unread</button>
+              <button onClick={async () => { onBack(); await upd({ unread: true }, 'Marked unread'); }}>Mark unread</button>
               {t.folder !== 'low' && <button onClick={() => move('low')}>Move to Low priority</button>}
               {t.folder !== 'inbox' && <button onClick={() => move('inbox')}>Move to Triage</button>}
               <button onClick={() => setMk(true)}>Create work from email</button>
@@ -160,9 +191,15 @@ export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; 
             {client ? <a className="chip" href={`/contacts?c=${client.id}`}>{client.name}</a> : <span className="chip">Not linked to a client</span>}
             {t.work_items && <a className="chip" href={`/work?open=${t.work_items.id}`}><Ic k="brief" />{t.work_items.title}</a>}
             {t.folder === 'later' && t.snooze_until && <span className="chip"><Ic k="clock" />Returns {fut(t.snooze_until)}</span>}
-          </div>
+          {mbx && <span className="chip" title="Mailbox"><Ic k="inbox" />{mbx.label || mbx.email}</span>}</div>
         </div>
 
+        {!loaded && (
+          <div className="msg sk-msg" aria-busy="true" aria-label="Loading email">
+            <div className="mh"><span className="sk sk-av" /><div className="who"><div className="sk sk-line w40" /><div className="sk sk-line w60" /></div></div>
+            <div className="mbd">{t.snippet ? <p className="mu" style={{ margin: '0 0 10px' }}>{decodeEntities(t.snippet)}</p> : null}<div className="sk sk-line w90" /><div className="sk sk-line w70" /></div>
+          </div>
+        )}
         {msgs.map((m, i) => {
           const last = i === msgs.length - 1;
           const isOpen = last || exp[m.id];
@@ -200,6 +237,7 @@ export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; 
         )}
         {cmp && cmp !== 'note' && (
           <div className="cmp"><b>{cmp === 'fwd' ? 'Forward' : cmp === 'all' ? 'Reply to all' : 'Reply'}</b>
+            {mbx && <span className="sm mu">From {mbx.display_name && mbx.display_name !== mbx.email ? `${mbx.display_name} <${mbx.email}>` : mbx.email}</span>}
             <label>To<input value={to} onChange={e => setTo(e.target.value)} placeholder="name@example.com, another@example.com" /></label>
             <textarea value={body} onChange={e => setBody(e.target.value)} autoFocus aria-label="Message" />
             <div className="btns">
@@ -243,7 +281,7 @@ export default function ThreadPane({ t, onChanged, onMoved, onBack }: { t: any; 
         </>}
       </div></aside>
 
-      {mk && <CreateWork thread={t} clients={clients} onClose={() => setMk(false)} onDone={() => { setMk(false); onChanged(); }} />}
+      {mk && <CreateWork thread={t} clients={clients} onClose={() => setMk(false)} onDone={() => { setMk(false); onRefresh(t.id); }} />}
     </>
   );
 }

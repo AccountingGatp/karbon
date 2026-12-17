@@ -1,0 +1,56 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { inScope, compareThreads, mergeRows, nextSelection, scopeMailboxIds } from '../lib/thread-list.ts';
+
+const S = (folder = 'inbox', ids = ['m1', 'm2']) => ({ folder, mailboxIds: new Set(ids) });
+const T = (id, at, extra = {}) => ({ id, mailbox_id: 'm1', folder: 'inbox', last_message_at: at, ...extra });
+
+test('scope respects folder, sent, drafts and mailbox', () => {
+  assert.equal(inScope(T('a', '1'), S()), true);
+  assert.equal(inScope(T('a', '1', { mailbox_id: 'm9' }), S()), false);
+  assert.equal(inScope(T('a', '1', { folder: 'cleared' }), S()), false);
+  assert.equal(inScope(T('a', '1', { folder: 'cleared', has_outbound: true }), S('sent')), true);
+  assert.equal(inScope(T('a', '1', { draft: 'hi' }), S('drafts')), true);
+  assert.equal(inScope(T('a', '1', { draft: '' }), S('drafts')), false);
+});
+
+test('merge updates in place, keeps joined client name, sorts newest first', () => {
+  const rows = [T('a', '2026-12-17T10:00', { clients: { name: 'Acme' } }), T('b', '2026-12-17T09:00')];
+  const out = mergeRows(rows, [{ ...T('a', '2026-12-17T10:00'), unread: false }], S());
+  assert.equal(out[0].clients.name, 'Acme');
+  assert.equal(out[0].unread, false);
+  const withNew = mergeRows(out, [T('c', '2026-12-17T11:00')], S());
+  assert.deepEqual(withNew.map(r => r.id), ['c', 'a', 'b']);
+});
+
+test('merge removes rows that leave the folder or are deleted', () => {
+  const rows = [T('a', '2'), T('b', '1')];
+  assert.deepEqual(mergeRows(rows, [{ ...T('a', '2'), folder: 'cleared' }], S()).map(r => r.id), ['b']);
+  assert.deepEqual(mergeRows(rows, [], S(), ['b']).map(r => r.id), ['a']);
+});
+
+test('unchanged list is returned as the same array (no re-render)', () => {
+  const rows = [T('a', '1')];
+  assert.equal(mergeRows(rows, [], S()), rows);
+});
+
+test('next selection moves down, then up at the end', () => {
+  const list = [T('a', '3'), T('b', '2'), T('c', '1')];
+  assert.equal(nextSelection(list, 'a', ['a']), 'b');
+  assert.equal(nextSelection(list, 'c', ['c']), 'b');
+  assert.equal(nextSelection(list, 'b', ['a', 'b', 'c']), null);
+  assert.equal(nextSelection(list, 'a', ['b']), 'a');
+});
+
+test('mailbox scope: all enabled, one group, one mailbox; disabled hidden', () => {
+  const mbs = [{ id: 'm1', group_id: 'g1' }, { id: 'm2', group_id: 'g1', sync_enabled: false }, { id: 'm3', group_id: null }];
+  assert.deepEqual([...scopeMailboxIds(mbs)], ['m1', 'm3']);
+  assert.deepEqual([...scopeMailboxIds(mbs, 'g1')], ['m1']);
+  assert.deepEqual([...scopeMailboxIds(mbs, null, 'm3')], ['m3']);
+  assert.deepEqual([...scopeMailboxIds(mbs, null, 'm2')], []);
+});
+
+test('sorting puts undated threads last and is stable', () => {
+  const list = [T('b', null), T('a', '1'), T('c', '1')].sort(compareThreads);
+  assert.deepEqual(list.map(r => r.id), ['a', 'c', 'b']);
+});

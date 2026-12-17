@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { google } from 'googleapis';
 import { requireMember, isAdmin } from '@/lib/auth';
 import { oauthClient } from '@/lib/gmail';
+import { mailboxAllowed } from '@/lib/domains';
 import { supabaseAdmin } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
@@ -23,8 +24,7 @@ export async function GET(req: Request) {
   o.setCredentials(tokens);
   const profile = await google.gmail({ version: 'v1', auth: o }).users.getProfile({ userId: 'me' });
   const email = (profile.data.emailAddress || '').toLowerCase();
-  const dom = (process.env.ALLOWED_DOMAIN || '').toLowerCase();
-  if (dom && !email.endsWith('@' + dom)) return NextResponse.redirect(`${app}/settings?error=wrong_domain`);
+  if (!mailboxAllowed(email)) return NextResponse.redirect(`${app}/settings?error=wrong_domain`);
 
   const db = supabaseAdmin();
   const { data: mb, error } = await db.from('mailboxes')
