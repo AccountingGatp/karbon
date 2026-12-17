@@ -114,7 +114,7 @@ The **Sync now** button in Settings runs the same job on demand.
 
 1. Open `APP_URL` and click **Sign in with Google** using **your** company account. You become the admin.
 2. Go to **Settings → Connect a Gmail mailbox**. Google asks you to pick an account: choose the mailbox the team should share (for example `accounts@yourfirm.com` or Ma'am's mailbox) and allow access. The mailbox owner, or you as admin, needs to sign in as that mailbox.
-3. The last 30 days of mail are imported into **Triage**. Connect more mailboxes the same way.
+3. The last 30 days of mail are queued for import into **Triage**. Each sync processes at most 40 messages per mailbox, resuming on future ticks. Rate limits trigger automatic retries rather than restarting the import. Large mailboxes may take several ticks to finish. Connect more mailboxes the same way.
 4. Ask team members to open `APP_URL` and sign in with their own company Google accounts. They appear in **Settings → Team**, where you can set their role (admin, partner, manager or associate). Only admins and partners can connect mailboxes or change roles.
 5. Go to **Contacts → Add contact** and add your clients **with their email addresses**. New emails from those addresses are linked to the client automatically.
 
@@ -158,7 +158,7 @@ npm run dev                    # opens on http://localhost:3000
 | `redirect_uri_mismatch` from Google | The redirect URI in Google Cloud must match exactly: `APP_URL/api/gmail/callback` and `https://YOUR-PROJECT.supabase.co/auth/v1/callback` |
 | "Google did not grant offline access" | Open https://myaccount.google.com/permissions with that mailbox, remove Kaarbon, then connect again |
 | No new emails arriving | Settings shows the last sync time and any error. Click **Sync now**. Check step 5 is set up |
-| Sync times out on a large mailbox | Set `INITIAL_SYNC_DAYS` to 7 and reconnect. The next runs only fetch new mail |
+| Sync pauses on a large mailbox | Wait for the next automatic tick. Gmail rate-limit retries and unfinished pages are persisted, so no reconnection is needed. Check Settings for the current status |
 | Someone signed in before the domain was set | Delete them in Supabase → Authentication → Users and ask them to sign in again |
 
 ## Security notes
