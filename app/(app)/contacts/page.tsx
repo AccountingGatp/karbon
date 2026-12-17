@@ -3,6 +3,7 @@ import { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { sb } from '@/lib/supabase/client';
+import ClientMailboxes from '@/components/ClientMailboxes';
 import { useApp } from '@/components/Shell';
 import { Av, rel } from '@/components/icons';
 import { categoryLabel, contactKey, defaultContactForm, emptyFacets, pagination, selectPage,
@@ -160,9 +161,13 @@ function Contacts(){
         if(e||!record)throw e||new Error('Contact not found.');
         const clientId=recordType==='client'?record.id:record.client_id;
         const empty=Promise.resolve({data:[],error:null});
+        // Mail from the client's own email IDs counts as the client's email too.
+        const linkedBoxes=clientId?await sb().from('mailboxes').select('id').eq('client_id',clientId):{data:[],error:null};
+        const boxIds=(linkedBoxes.error?[]:linkedBoxes.data||[]).map((m:any)=>m.id);
+        const threadFilter=boxIds.length?`client_id.eq.${clientId},mailbox_id.in.(${boxIds.join(',')})`:`client_id.eq.${clientId}`;
         const [org,th,wk,act,ppl,gr]=await Promise.all([
           recordType==='contact'&&clientId?sb().from('clients').select('id,name,kind').eq('id',clientId).single():Promise.resolve({data:null,error:null}),
-          clientId?sb().from('threads').select('id,subject,folder,last_message_at,participants').eq('client_id',clientId).order('last_message_at',{ascending:false}).limit(50):empty,
+          clientId?sb().from('threads').select('id,subject,folder,last_message_at,participants').or(threadFilter).order('last_message_at',{ascending:false}).limit(50):empty,
           clientId?sb().from('work_items').select('id,title,status,due_date').eq('client_id',clientId).order('due_date').limit(100):empty,
           clientId?sb().from('activity').select('*').eq('client_id',clientId).order('created_at',{ascending:false}).limit(30):empty,
           recordType==='client'?sb().from('contacts').select('id,name,email,phone').eq('client_id',record.id).order('name'):empty,
@@ -303,6 +308,7 @@ function Contacts(){
         <div className="two" style={{marginTop:16}}>
           <div className="panel"><h3>{detail.recordType==='contact'?'Organization emails':'Emails'}</h3>{detail.threads.length?detail.threads.map(t=><p key={t.id} className="directory-detail-item"><Link href={`/triage?f=${t.folder}&id=${t.id}`}>{t.subject}</Link><br/><span className="mu sm">{(t.participants||[]).join(', ')} · {t.last_message_at?rel(t.last_message_at):''}</span></p>):<p className="mu">No linked emails yet.</p>}</div>
           <div className="panel"><h3>{detail.recordType==='contact'?'Organization work':'Work'}</h3>{detail.work.length?detail.work.map(w=><p key={w.id} className="directory-detail-item"><Link href={`/work?open=${w.id}`}>{w.title}</Link> <span className="mu sm">· {w.status}</span></p>):<p className="mu">No linked work yet.</p>}</div>
+          {detail.recordType==='client'&&<ClientMailboxes clientId={detail.record.id} clientName={detail.record.name}/>}
           {detail.recordType==='client'&&<div className="panel"><h3>People</h3>{detail.contacts.length?detail.contacts.map(p=><p key={p.id} className="directory-detail-item"><Link href={'/contacts?p='+p.id}>{p.name}</Link><br/><span className="mu sm">{p.email||'—'} · {p.phone||'—'}</span></p>):<p className="mu">No linked people.</p>}</div>}
           <div className="panel feed"><h3>Timeline</h3>{detail.activity.length?detail.activity.map(a=><p key={a.id}>{a.text}<br/><span className="mu sm">{rel(a.created_at)}</span></p>):<p className="mu">No activity yet.</p>}</div>
         </div>

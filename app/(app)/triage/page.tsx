@@ -39,7 +39,7 @@ function Triage() {
   const sp = useSearchParams();
   const f = sp.get('f') || 'inbox';
   const pre = sp.get('id');
-  const g = sp.get('g');
+  const g = sp.get('cl');
   const mbp = sp.get('mb');
   const { me, toast, refreshCounts, q, mailboxes, mailboxesReady } = useApp();
 

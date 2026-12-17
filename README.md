@@ -51,6 +51,6 @@ Run `node --test tests/*.test.mjs` (Node.js 22.18+ or 24+) for synchronization a
 
 ### Mailbox groups and the live inbox
 
-Apply `supabase/migrations/20261217100000_mailbox_groups.sql`. It adds client mailbox groups, a per-mailbox on/off switch (`sync_enabled`) and per-mailbox Triage counts in `folder_counts()`. Mailboxes that are switched off are skipped by the sync and hidden from Triage.
+Apply `supabase/migrations/20261217100000_mailbox_groups.sql` and `20261217120000_mailbox_clients.sql`. Together they add a per-mailbox on/off switch (`sync_enabled`), per-mailbox Triage counts in `folder_counts()`, and `mailboxes.client_id`, which links a client's email IDs to the client (managed in Contacts → client → Email IDs; the sidebar groups by it). Mailboxes that are switched off are skipped by the sync and hidden from Triage. The `mailbox_groups` table from the first file is no longer used by the app.
 
 The Triage list updates in place: realtime changes are batched, re-read by id and merged (`lib/thread-list.ts`). Opened conversations are cached and the next one is prefetched (`lib/thread-cache.ts`). Moves are optimistic and roll back on error. `ALLOWED_MAILBOX_DOMAINS` lets mailboxes on other domains be connected (`lib/domains.ts`).

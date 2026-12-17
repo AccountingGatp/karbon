@@ -42,8 +42,8 @@ test('next selection moves down, then up at the end', () => {
   assert.equal(nextSelection(list, 'a', ['b']), 'a');
 });
 
-test('mailbox scope: all enabled, one group, one mailbox; disabled hidden', () => {
-  const mbs = [{ id: 'm1', group_id: 'g1' }, { id: 'm2', group_id: 'g1', sync_enabled: false }, { id: 'm3', group_id: null }];
+test('mailbox scope: all enabled, one client, one mailbox; disabled hidden', () => {
+  const mbs = [{ id: 'm1', client_id: 'g1' }, { id: 'm2', client_id: 'g1', sync_enabled: false }, { id: 'm3', client_id: null }];
   assert.deepEqual([...scopeMailboxIds(mbs)], ['m1', 'm3']);
   assert.deepEqual([...scopeMailboxIds(mbs, 'g1')], ['m1']);
   assert.deepEqual([...scopeMailboxIds(mbs, null, 'm3')], ['m3']);

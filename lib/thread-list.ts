@@ -47,10 +47,10 @@ export function nextSelection(list: ThreadRow[], sel: string | null, ids: string
   return list.slice(0, i).reverse().find(t => !ids.includes(t.id))?.id || null;
 }
 
-// Mailboxes in view: a single mailbox, a client group's mailboxes, or every enabled mailbox.
-export function scopeMailboxIds(mailboxes: { id: string; group_id?: string | null; sync_enabled?: boolean | null }[], groupId?: string | null, mailboxId?: string | null): Set<string> {
+// Mailboxes in view: a single mailbox, one client's mailboxes, or every mailbox that is switched on.
+export function scopeMailboxIds(mailboxes: { id: string; client_id?: string | null; sync_enabled?: boolean | null }[], clientId?: string | null, mailboxId?: string | null): Set<string> {
   const enabled = mailboxes.filter(m => m.sync_enabled !== false);
   if (mailboxId) return new Set(enabled.filter(m => m.id === mailboxId).map(m => m.id));
-  if (groupId) return new Set(enabled.filter(m => m.group_id === groupId).map(m => m.id));
+  if (clientId) return new Set(enabled.filter(m => m.client_id === clientId).map(m => m.id));
   return new Set(enabled.map(m => m.id));
 }

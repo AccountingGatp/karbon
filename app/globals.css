@@ -464,3 +464,11 @@ tbody tr:hover td{background:#f8fafc}
 .mbx-table input,.mbx-table select{min-height:38px;font-size:14px;min-width:140px}
 .mbx-table tr.off td{color:var(--mu)}
 .mbx-table tr.off b{font-weight:500}
+/* Contacts → client → Email IDs */
+.cmb-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:6px}
+.cmb-head h3{margin:0}
+.cmb-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--ln);flex-wrap:wrap}
+.cmb-main{flex:1 1 220px;min-width:0;display:grid}
+.cmb-main b{font-weight:600;overflow-wrap:anywhere}
+.cmb-label{width:160px;min-height:38px;font-size:14px}
+.cmb-row button{min-height:38px}

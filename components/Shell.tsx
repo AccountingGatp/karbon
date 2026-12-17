@@ -10,11 +10,11 @@ import Mark from './Mark';
 
 type Ctx = {
   me: any; people: any[]; counts: any; refreshCounts: () => void; toast: (t: string) => void; q: string;
-  mailboxes: any[]; groups: any[]; mailboxesReady: boolean; reloadMailboxes: () => Promise<void>;
+  mailboxes: any[]; mailboxClients: any[]; mailboxesReady: boolean; reloadMailboxes: () => Promise<void>;
 };
 const AppCtx = createContext<Ctx>({
   me: null, people: [], counts: {}, refreshCounts: () => {}, toast: () => {}, q: '',
-  mailboxes: [], groups: [], mailboxesReady: false, reloadMailboxes: async () => {}
+  mailboxes: [], mailboxClients: [], mailboxesReady: false, reloadMailboxes: async () => {}
 });
 export const useApp = () => useContext(AppCtx);
 
@@ -29,7 +29,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const [people, setPeople] = useState<any[]>([]);
   const [counts, setCounts] = useState<any>({});
   const [mailboxes, setMailboxes] = useState<any[]>([]);
-  const [groups, setGroups] = useState<any[]>([]);
+  const [mailboxClients, setMailboxClients] = useState<any[]>([]);
   const [mailboxesReady, setMailboxesReady] = useState(false);
   const [msg, setMsg] = useState('');
   const [q, setQ] = useState('');
@@ -54,12 +54,12 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     toastTimer.current = setTimeout(() => setMsg(''), 2800);
   }, []);
   const reloadMailboxes = useCallback(async () => {
-    const [m, g] = await Promise.all([
-      sb().from('mailboxes').select('*').order('position').order('email'),
-      sb().from('mailbox_groups').select('*').order('position').order('name')
-    ]);
-    setMailboxes(m.data || []);
-    setGroups(g.error ? [] : g.data || []); // groups table appears after the mailbox-groups migration
+    const { data } = await sb().from('mailboxes').select('*').order('position').order('email');
+    const list = data || [];
+    const ids = Array.from(new Set(list.map((m: any) => m.client_id).filter(Boolean)));
+    const { data: cs } = ids.length ? await sb().from('clients').select('id,name').in('id', ids).order('name') : { data: [] };
+    setMailboxes(list);
+    setMailboxClients(cs || []);
     setMailboxesReady(true);
   }, []);
 
@@ -98,7 +98,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   }, []);
 
   const f = sp.get('f') || 'inbox';
-  const g = sp.get('g');
+  const g = sp.get('cl');
   const mb = sp.get('mb');
   const contactTab = sp.get('t') || 'my';
   const contactViews = [['my', 'My contacts'], ['people', 'People'], ['orgs', 'Organizations'], ['groups', 'Client groups'], ['segments', 'Segments']];
@@ -116,11 +116,11 @@ export default function Shell({ children }: { children: React.ReactNode }) {
 
   const enabled = useMemo(() => mailboxes.filter(m => m.sync_enabled !== false), [mailboxes]);
   const mbCount = (id: string) => counts?.mailboxes?.[id]?.inbox ?? '';
-  const scopeName = mb ? mbName(enabled.find(m => m.id === mb)) : g ? groups.find(x => x.id === g)?.name : '';
+  const scopeName = mb ? mbName(enabled.find(m => m.id === mb)) : g ? mailboxClients.find(x => x.id === g)?.name : '';
   const title = onTriage ? (FOLDERS[f] || 'Triage') + (scopeName ? ` · ${scopeName}` : '')
     : onContacts ? contactViews.find(([k]) => k === contactTab)?.[1] || 'Contacts'
     : TITLES.find(([p]) => path.startsWith(p))?.[1] || '';
-  const scopeQs = mb ? `&mb=${mb}` : g ? `&g=${g}` : '';
+  const scopeQs = mb ? `&mb=${mb}` : g ? `&cl=${g}` : '';
 
   const nb = (href: string, label: string, on: boolean, ct?: any, cls = '', icon?: string, key?: string) => (
     <Link key={key || href} href={href} title={label} className={'navlink ' + cls + (on ? ' on' : '')}>
@@ -129,12 +129,13 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     </Link>
   );
 
-  const grouped = groups.map(gr => ({ ...gr, boxes: enabled.filter(m => m.group_id === gr.id) })).filter(gr => gr.boxes.length);
-  const loose = enabled.filter(m => !m.group_id || !groups.some(gr => gr.id === m.group_id));
+  // Mailboxes are grouped by the client they are linked to in Contacts.
+  const grouped = mailboxClients.map(c => ({ ...c, boxes: enabled.filter(m => m.client_id === c.id) })).filter(c => c.boxes.length);
+  const loose = enabled.filter(m => !m.client_id || !mailboxClients.some(c => c.id === m.client_id));
   const showMailboxes = enabled.length > 1 || grouped.length > 0;
 
-  const ctx = useMemo(() => ({ me, people, counts, refreshCounts, toast, q, mailboxes, groups, mailboxesReady, reloadMailboxes }),
-    [me, people, counts, refreshCounts, toast, q, mailboxes, groups, mailboxesReady, reloadMailboxes]);
+  const ctx = useMemo(() => ({ me, people, counts, refreshCounts, toast, q, mailboxes, mailboxClients, mailboxesReady, reloadMailboxes }),
+    [me, people, counts, refreshCounts, toast, q, mailboxes, mailboxClients, mailboxesReady, reloadMailboxes]);
 
   return (
     <AppCtx.Provider value={ctx}>
@@ -159,7 +160,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
                     <button className="sb-caret" onClick={() => toggleGroup(gr.id)} aria-expanded={!!isOpen} aria-label={`${isOpen ? 'Hide' : 'Show'} ${gr.name} mailboxes`}>
                       <svg viewBox="0 0 24 24" className={'i ' + (isOpen ? 'rot' : '')} aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
                     </button>
-                    {nb(`/triage?f=inbox&g=${gr.id}`, gr.name, onTriage && g === gr.id && !mb, total || '', 'grp', '', 'g' + gr.id)}
+                    {nb(`/triage?f=inbox&cl=${gr.id}`, gr.name, onTriage && g === gr.id && !mb, total || '', 'grp', '', 'g' + gr.id)}
                   </div>
                   {isOpen && gr.boxes.map((m: any) => nb(`/triage?f=inbox&mb=${m.id}`, mbName(m), onTriage && mb === m.id, mbCount(m.id), 'sub box', '', 'm' + m.id))}
                 </div>

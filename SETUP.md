@@ -26,7 +26,8 @@ Throughout this guide, replace:
    - Set a strong database password and save it somewhere safe.
 2. When the project is ready, open **SQL Editor → New query**, paste the whole of `supabase/migrations/0001_init.sql` and click **Run**. It should finish with "Success. No rows returned". Then run, each in a new query and in this order:
    - `supabase/migrations/20261217062055_contacts_directory.sql` (Contacts directory, client groups and saved segments)
-   - `supabase/migrations/20261217100000_mailbox_groups.sql` (client mailbox groups and the per-mailbox on/off switch)
+   - `supabase/migrations/20261217100000_mailbox_groups.sql` (per-mailbox on/off switch and counts)
+   - `supabase/migrations/20261217120000_mailbox_clients.sql` (link a client's email IDs to the client)
 
    Every migration is safe to run again. **Already live?** Just run the newest file you haven't run yet.
 3. In a new query, run this with **your** domain:
@@ -124,15 +125,12 @@ The **Sync now** button in Settings runs the same job on demand.
 4. Ask team members to open `APP_URL` and sign in with their own company Google accounts. They appear in **Settings → Team**, where you can set their role (admin, partner, manager or associate). Only admins and partners can connect mailboxes or change roles.
 5. Go to **Contacts → Add contact** and add your clients **with their email addresses**. New emails from those addresses are linked to the client automatically.
 
-### Choose which mailboxes show, and group them by client
+### Choose which mailboxes show, and see a client's email IDs together
 
-In **Settings → Mailboxes** (admins and partners):
+- **Settings → Mailboxes:** use the **Show in Triage** switch. Off means the mailbox doesn't sync and its mail is hidden. Admins and partners can change it.
+- **Contacts → open the client (for example Eldersberg) → Email IDs:** add the client's connected mailboxes and give each a short name such as `AP`, `AR` or `Payroll`.
 
-- **Sync and show:** switch a mailbox off to stop syncing it and hide its mail from Triage. Switch it back on at any time.
-- **Short name in sidebar:** for example `AP`, `AR` or `Payroll`.
-- **Client mailbox groups:** add a group (for example **Eldersberg**), link it to the client, then pick that group for each of its mailboxes.
-
-The sidebar then shows **Mailboxes → Eldersberg** with one count for the group, and each email ID underneath with its own count. Click a group to see all of its mail together, or one ID to see only that mailbox. Folders (Later, Cleared and so on) follow the group or ID you have selected. Replies always go out from the mailbox the email arrived in.
+The sidebar then shows **Mailboxes → Eldersberg** with one count for the client, and each email ID underneath with its own count. Click the client to see all of its mail together, or one ID to see only that mailbox. Mail from those IDs also appears on the client's Contacts page. Replies always go out from the mailbox the email arrived in.
 
 ### Mailboxes on another domain (for example a client's own email IDs)
 
