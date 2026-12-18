@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { sb } from '@/lib/supabase/client';
 import { LABELS } from '@/lib/templates';
 import { useApp } from './Shell';
@@ -9,6 +10,18 @@ import { decodeEntities } from '@/lib/text';
 import { cached, loadThread } from '@/lib/thread-cache';
 import { domainOf, PUBLIC_DOMAINS } from '@/lib/domains';
 import { replyTargets } from '@/lib/forward';
+import RequestCard, { ReceivedBox, STATUS } from './RequestCard';
+import { sendLaterPresets, checkSendAt, TZ_LABEL } from '@/lib/requests';
+
+const fmtAt = (d: Date | string) => new Date(d).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+const toLocalInput = (d: Date) => new Date(d.getTime() + 330 * 60000).toISOString().slice(0, 16);
+const fromLocalInput = (v: string) => new Date(v + ':00+05:30');
+async function outbox(id: string, action: string, extra: any = {}) {
+  const r = await fetch(`/api/outbox/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...extra }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Could not do that.');
+  return j;
+}
 
 const at9 = (days: number) => { const x = new Date(); x.setDate(x.getDate() + days); x.setHours(9, 0, 0, 0); return x; };
 const SNOOZE: Record<string, () => Date> = {
@@ -92,6 +105,52 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
     if (!t.client_id) { setWork([]); return; }
     sb().from('work_items').select('id,title,status,due_date').eq('client_id', t.client_id).neq('status', 'done').order('due_date').then(({ data }: any) => setWork(data || []));
   }, [t.client_id]);
+  // Document requests on this conversation.
+  const [reqs, setReqs] = useState<any[]>([]);
+  const [reqItems, setReqItems] = useState<Record<string, any[]>>({});
+  const [reqOpen, setReqOpen] = useState<Record<string, boolean>>({});
+  const loadReqs = useCallback(async () => {
+    const { data, error } = await sb().from('client_requests').select('*').eq('thread_id', t.id).order('created_at');
+    if (error) return;
+    setReqs(data || []);
+    if (data?.length) {
+      const { data: its } = await sb().from('client_request_items').select('*').in('request_id', data.map((r: any) => r.id));
+      const by: Record<string, any[]> = {}; (its || []).forEach((i: any) => { (by[i.request_id] ||= []).push(i); }); setReqItems(by);
+    }
+  }, [t.id]);
+  useEffect(() => { setReqs([]); loadReqs(); }, [loadReqs]);
+  useEffect(() => {
+    if (!reqs.length) return;
+    const ch = sb().channel('thr-' + t.id)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'client_requests', filter: `thread_id=eq.${t.id}` }, loadReqs)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'client_request_items' }, loadReqs)
+      .subscribe();
+    return () => { sb().removeChannel(ch); };
+  }, [t.id, reqs.length, loadReqs]);
+  // The client's latest answer after an open request went out gets a "which documents arrived?" box.
+  const firmDomains = new Set(mailboxes.map((m: any) => String(m.email).split('@')[1]?.toLowerCase()));
+  const openReq = reqs.find(r => ['waiting', 'replied', 'no_response'].includes(r.status) && r.sent_at);
+  const answerId = openReq ? [...msgs].reverse().find(m => !m.is_outbound && (!m.status || m.status === 'sent')
+    && !firmDomains.has(String(m.from_email || '').split('@')[1]?.toLowerCase()) && m.sent_at >= openReq.sent_at)?.id : null;
+  // Scheduled / failed emails on this conversation
+  const [editing, setEditing] = useState<null | { id: string; at?: string; to?: string; cc?: string; body?: string; subject?: string; kind: 'time' | 'edit' }>(null);
+  const [laterOpen, setLaterOpen] = useState(false);
+  const [laterAt, setLaterAt] = useState(toLocalInput(sendLaterPresets(new Date())[0].at));
+  const msgAction = async (m: any, action: string, extra: any = {}) => {
+    if (action === 'cancel' && !confirm('Cancel this email? It will not be sent.')) return;
+    if ((action === 'retry' || action === 'send_now') && /stopped while sending/i.test(m.last_error || '')) {
+      if (!confirm('Kaarbon may have sent this already. Check Sent in Gmail first. Send it again?')) return;
+      extra = { ...extra, confirm: true };
+    }
+    try {
+      const r = await outbox(m.id, action, extra);
+      toast(action === 'cancel' ? 'Email cancelled.' : action === 'reschedule' ? `Rescheduled for ${fmtAt(extra.at)} ${TZ_LABEL}.` : action === 'edit' ? 'Changes saved.' : 'Sent.');
+      setEditing(null);
+      if (r.threadGone) { onBack(); onRefresh(t.id); } else { load(); onRefresh(t.id); loadReqs(); }
+      refreshCounts();
+    } catch (e: any) { toast(e.message); }
+  };
+
   useEffect(() => {
     const ch = sb().channel('th-' + t.id)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'messages', filter: `thread_id=eq.${t.id}` }, load)
@@ -100,7 +159,7 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
     return () => { sb().removeChannel(ch); };
   }, [t.id, load]);
 
-  const sent = msgs.filter(m => m.status !== 'scheduled');
+  const sent = msgs.filter(m => !m.status || m.status === 'sent');
   const ownEmails = new Set(mailboxes.map((m: any) => String(m.email).toLowerCase()));
   const notOwn = (e?: string | null) => !!e && !ownEmails.has(e.toLowerCase());
   const lastIn = [...sent].reverse().find(m => !m.is_outbound);
@@ -151,19 +210,20 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
     return () => window.removeEventListener('keydown', h);
   });
 
-  const send = async (action: 'send' | 'sendclr' | 'sched' | 'draft') => {
+  const send = async (action: 'send' | 'sendclr' | 'sched' | 'draft', when?: Date) => {
     if (action === 'draft') { await upd({ draft: body }, 'Draft saved'); setCmp(null); return; }
+    if (action === 'sched') { const bad = checkSendAt(when || new Date(0), new Date()); if (bad) return toast(bad); }
     setBusy(true);
     const r = await fetch(`/api/threads/${t.id}/send`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: cmp, from, to, cc, ccShared, body, action, at: at9(1).toISOString() })
+      body: JSON.stringify({ mode: cmp, from, to, cc, ccShared, body, action, at: (when || at9(1)).toISOString() })
     });
     const j = await r.json().catch(() => ({}));
     setBusy(false);
     if (!r.ok) return toast(j.error || 'Sending failed');
     const via = from !== t.mailbox_id && fromBox ? ` from ${fromBox.email}` : '';
-    toast((action === 'sched' ? 'Scheduled for tomorrow 9:00' : action === 'sendclr' ? 'Sent and cleared' : 'Sent') + via);
-    setCmp(null); setBody('');
+    toast((action === 'sched' ? `Scheduled for ${fmtAt(when!)} ${TZ_LABEL}` : action === 'sendclr' ? 'Sent and cleared' : 'Sent') + via);
+    setCmp(null); setBody(''); setLaterOpen(false);
     load();
     if (action === 'send') onRefresh(t.id);
     else onPatch(t.id, { folder: action === 'sched' ? 'scheduled' : 'cleared', draft: '' });
@@ -302,6 +362,23 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
             <div className="mbd">{t.snippet ? <p className="mu" style={{ margin: '0 0 10px' }}>{decodeEntities(t.snippet)}</p> : null}<div className="sk sk-line w90" /><div className="sk sk-line w70" /></div>
           </div>
         )}
+        {reqs.filter(r => r.status !== 'cancelled').map(r => {
+          const its = reqItems[r.id] || [];
+          // When the client's answer is waiting to be ticked, keep this short so the answer is in view.
+          const compact = !reqOpen[r.id] && (answerId && openReq?.id === r.id || ['complete'].includes(r.status));
+          return (
+            <div key={r.id} className={'rq-inpane' + (compact ? ' compact' : '')}>
+              <div className="rq-inpane-h">
+                <Ic k="check" /><b>Document request</b>
+                {compact && <><span className={'st ' + (STATUS[r.status]?.[1] || '')}>{STATUS[r.status]?.[0]}</span><span className="mu sm">{its.filter((i: any) => i.done).length} of {its.length} received</span></>}
+                {!compact && <span className="mu sm">{r.subject}</span>}
+                <button className="lk sm" onClick={() => setReqOpen(o => ({ ...o, [r.id]: !compact ? false : true }))}>{compact ? 'Details' : answerId && openReq?.id === r.id ? 'Hide details' : ''}</button>
+                <Link className="lk sm" href={`/requests?t=${r.status === 'complete' ? 'done' : r.status === 'no_response' ? 'no_response' : r.status}&id=${r.id}`}>All requests</Link>
+              </div>
+              {!compact && <RequestCard req={r} items={its} onChanged={() => { loadReqs(); refreshCounts(); }} toast={toast} people={people} showOpen={false} />}
+            </div>
+          );
+        })}
         {msgs.map((m, i) => {
           const last = i === msgs.length - 1;
           const isOpen = last || exp[m.id];
@@ -316,16 +393,54 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
               <div className="mh">
                 <Av name={nm} />
                 <div className="who"><div className="who1"><b>{nm}</b> <span className="mu">{m.from_email}</span></div><div className="who2">to {(m.to_emails || []).join(', ') || '—'}{m.cc_emails?.length ? ` · cc ${m.cc_emails.join(', ')}` : ''}</div></div>
-                <span className="tm" title={m.status === 'sent' ? rel(m.sent_at) : undefined}>{m.status === 'scheduled' ? 'Scheduled · ' + fut(m.sent_at) : m.status === 'failed' ? 'Failed to send' : fut(m.sent_at)}</span>
+                <span className={'tm' + (m.status === 'failed' ? ' err' : '')} title={m.status === 'sent' ? rel(m.sent_at) : undefined}>{m.status === 'scheduled' ? 'Scheduled · ' + fmtAt(m.sent_at) : m.status === 'failed' ? 'Not sent' : m.status === 'sending' ? 'Sending…' : fut(m.sent_at)}</span>
                 {m.body_html && <button className="lk" onClick={() => setHtml(h => ({ ...h, [m.id]: !h[m.id] }))}>{html[m.id] ? 'Plain text' : 'Original'}</button>}
                 {!last && <button className="lk" aria-label="Collapse" onClick={() => setExp(x => ({ ...x, [m.id]: false }))}><Ic k="up" /></button>}
               </div>
+              {(m.status === 'scheduled' || m.status === 'failed') && (
+                <div className={'schedbar' + (m.status === 'failed' ? ' bad' : '')}>
+                  <Ic k={m.status === 'failed' ? 'bell' : 'clock'} />
+                  <span>{m.status === 'failed' ? <>Not sent: {m.last_error || 'Gmail did not accept it.'}</> : <>Goes out <b>{fmtAt(m.sent_at)} {TZ_LABEL}</b>{m.request_id ? ' · document request' : ''}</>}</span>
+                  <span className="sp" />
+                  {m.status === 'failed'
+                    ? <button className="pri" onClick={() => msgAction(m, 'retry')}>Try again</button>
+                    : <button className="pri" onClick={() => msgAction(m, 'send_now')}>Send now</button>}
+                  <button onClick={() => setEditing({ id: m.id, kind: 'time', at: toLocalInput(new Date(Math.max(Date.now() + 3_600_000, Date.parse(m.sent_at)))) })}>Change time</button>
+                  <button onClick={() => setEditing({ id: m.id, kind: 'edit', to: (m.to_emails || []).join(', '), cc: (m.cc_emails || []).join(', '), body: m.body_text, subject: String(t.gmail_thread_id || '').startsWith('pending:') ? t.subject : undefined })}>Edit</button>
+                  <button className="danger" onClick={() => msgAction(m, 'cancel')}>Cancel</button>
+                </div>
+              )}
+              {editing?.id === m.id && (
+                <div className="cmp schedit">
+                  {editing.kind === 'time' ? (
+                    <>
+                      <b>Change when it goes out</b>
+                      <div className="later">{sendLaterPresets(new Date()).map(p => <button type="button" key={p.label} className={'pill' + (toLocalInput(p.at) === editing.at ? ' on' : '')} onClick={() => setEditing({ ...editing, at: toLocalInput(p.at) })}>{p.label}<small>{fmtAt(p.at)}</small></button>)}</div>
+                      <label>Date and time ({TZ_LABEL})<input type="datetime-local" value={editing.at} min={toLocalInput(new Date(Date.now() + 120000))} onChange={e => setEditing({ ...editing, at: e.target.value })} /></label>
+                      <div className="btns"><button className="pri" onClick={() => msgAction(m, 'reschedule', { at: fromLocalInput(editing.at!).toISOString() })}>Save time</button><button onClick={() => setEditing(null)}>Close</button></div>
+                    </>
+                  ) : (
+                    <>
+                      <b>Edit the scheduled email</b>
+                      {editing.subject !== undefined && <label>Subject<input value={editing.subject} onChange={e => setEditing({ ...editing, subject: e.target.value })} /></label>}
+                      <label>To<input value={editing.to} onChange={e => setEditing({ ...editing, to: e.target.value })} /></label>
+                      <label>Cc<input value={editing.cc} onChange={e => setEditing({ ...editing, cc: e.target.value })} /></label>
+                      <textarea value={editing.body} onChange={e => setEditing({ ...editing, body: e.target.value })} aria-label="Message" rows={8} />
+                      <div className="btns"><button className="pri" onClick={() => msgAction(m, 'edit', { to: editing.to, cc: editing.cc, body: editing.body, subject: editing.subject })}>Save changes</button><button onClick={() => setEditing(null)}>Close</button></div>
+                    </>
+                  )}
+                </div>
+              )}
               {m.fwd_from_email && <div className="fwdban"><Ic k="fwd" /><span>Forwarded by <b>{(m.from_name || m.from_email).split(' ')[0]}</b> · from client <b>{m.fwd_from_name || m.fwd_from_email}</b> <span className="mu">&lt;{m.fwd_from_email}&gt;</span></span></div>}
-              {m.is_outbound && m.created_by && <div className="sentby mu sm">Sent by {pname(m.created_by)}{m.from_email && threadBox && m.from_email.toLowerCase() !== String(threadBox.email).toLowerCase() ? ` from ${m.from_email}` : ''}</div>}
+              {m.is_outbound && m.created_by && <div className="sentby mu sm">{m.status === 'scheduled' ? 'Scheduled' : m.status === 'failed' ? 'Written' : 'Sent'} by {pname(m.created_by)}{m.from_email && threadBox && m.from_email.toLowerCase() !== String(threadBox.email).toLowerCase() ? ` from ${m.from_email}` : ''}</div>}
               {html[m.id] ? <iframe className="html" sandbox="" srcDoc={m.body_html} title="Original email" /> : <div className="mbd">{m.body_text}</div>}
               {m.attachments?.length > 0 && <div className="atts">{m.attachments.map((a: any) => (
                 <a key={a.id} className="chip" href={`/api/attachments?m=${m.id}&a=${encodeURIComponent(a.id)}`} target="_blank" rel="noreferrer"><Ic k="file" />{a.name}</a>
               ))}</div>}
+              {m.id === answerId && openReq && (
+                <ReceivedBox key={openReq.id + m.id} req={openReq} items={reqItems[openReq.id] || []} who={(m.from_name || m.from_email).split(' ')[0]}
+                  attachments={m.attachments || []} onChanged={() => { loadReqs(); refreshCounts(); }} toast={toast} />
+              )}
             </div>
           );
         })}
@@ -369,10 +484,17 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
             <div className="btns">
               <button className="pri" disabled={busy} onClick={() => send('send')}><Ic k="send" />{busy ? 'Sending…' : 'Send'}</button>
               <button disabled={busy} onClick={() => send('sendclr')}>Send and clear</button>
-              <button disabled={busy} onClick={() => send('sched')}><Ic k="cal" />Send tomorrow 9:00</button>
+              <button disabled={busy} onClick={() => setLaterOpen(v => !v)} aria-expanded={laterOpen}><Ic k="clock" />Send later</button>
               <button disabled={busy} onClick={() => send('draft')}>Save draft</button>
-              <button onClick={() => setCmp(null)}>Discard</button>
-            </div></div>
+              <button onClick={() => { setCmp(null); setLaterOpen(false); }}>Discard</button>
+            </div>
+            {laterOpen && (
+              <div className="later">
+                {sendLaterPresets(new Date()).map(p => <button type="button" key={p.label} className={'pill' + (toLocalInput(p.at) === laterAt ? ' on' : '')} onClick={() => setLaterAt(toLocalInput(p.at))}>{p.label}<small>{fmtAt(p.at)}</small></button>)}
+                <label>Date and time ({TZ_LABEL})<input type="datetime-local" value={laterAt} min={toLocalInput(new Date(Date.now() + 120000))} onChange={e => setLaterAt(e.target.value)} /></label>
+                <button className="pri" disabled={busy} onClick={() => send('sched', fromLocalInput(laterAt))}><Ic k="clock" />Schedule for {fmtAt(fromLocalInput(laterAt))}</button>
+              </div>
+            )}</div>
         )}
       </div>
 

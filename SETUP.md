@@ -32,6 +32,8 @@ Throughout this guide, replace:
    - `supabase/migrations/20261217150000_person_aware_triage_groups.sql` (show actual group people and their matching emails)
    - `supabase/migrations/20261217160000_team_pending_members.sql` (pre-register company teammates in Settings)
    - `supabase/migrations/20261217180000_reply_forward_assign.sql` (reply from any email ID, forwarded mail sorted to the real client, Assigned to me)
+   - `supabase/migrations/20261218100000_scheduled_requests.sql` (new emails, send later, document requests with reminders, monthly requests)
+   - `supabase/migrations/20261218120000_email_templates.sql` (saved templates the whole team can reuse)
 
    Every migration is safe to run again. **Already live?** Just run the newest file you haven't run yet.
 3. In a new query, run this with **your** domain:
@@ -104,7 +106,7 @@ Do this while signed in with your **Workspace admin** account.
 
 ## Step 5: Turn on background syncing
 
-Every 5 minutes the app fetches new mail, sends scheduled emails and returns snoozed emails to Triage. This runs through `/api/cron`.
+Every 5 minutes the app fetches new mail, sends scheduled emails and document-request reminders, starts monthly requests, and returns snoozed emails to Triage. This runs through `/api/cron`. **Without it, nothing scheduled goes out**, so make sure one of the two options below is set up.
 
 - **Vercel Pro plan:** nothing to do. `vercel.json` already schedules it every 5 minutes, and Vercel sends the `CRON_SECRET` automatically.
 - **Vercel Hobby (free) plan:** Hobby only allows daily cron jobs, so **delete `vercel.json`** before deploying. Then let Supabase call the app instead. In Supabase → SQL Editor, run (with your address and secret):
@@ -164,6 +166,45 @@ When a teammate forwards a client's email to a shared mailbox (Nikhar forwards R
 - Forwards that were already in Kaarbon are fixed when you run the `20261217180000` database update.
 - Your firm's own domain is never used as a client's email domain, so the team's own mail is never sorted into a client.
 
+### New email and Send later
+
+- Click **New email** (top right) or press **c**. Pick **From** (any connected ID), the **Client** (fills in **To** with the client's email or first contact), subject and message.
+- **Send now**, or **Send later**: Tomorrow morning, Tomorrow afternoon, Monday morning, or any date and time (India time). It goes out within 5 minutes of that time, even if nobody has Kaarbon open.
+- Scheduled emails are in **Triage → Scheduled**. Open one to **Send now**, **Change time**, **Edit** or **Cancel**. Replies can also be sent later: **Send later** in the reply box.
+- If Gmail refuses an email, it is **not** retried by itself. It shows **Not sent** with the reason, and appears under **Requests → Problems**, with **Try again**.
+- An email is never sent twice: each one is recorded before it goes to Gmail, and the copy in Gmail's Sent is recognised.
+
+### Help for the team
+
+**Help** (bottom of the sidebar) explains everyday tasks in short steps: read and sort mail, reply, assign, write a new email, ask for documents, tick what arrived, monthly requests, templates, and what to do if something goes wrong. Share it with new staff on their first day.
+
+### Document requests (like Karbon's Client Requests)
+
+The **Request documents** window has four simple steps: **which client**, **what documents** (tap a template or type them), **when you need them** (In 3 days, In 1 week, In 2 weeks, or pick a date), and a short **message**. One sentence explains the reminders; **Change** shows the settings. Buttons such as **+ Client name** and **+ Last month** add details that are filled in for each client, and the window shows what the client will see.
+
+**Save as template** (bottom left) saves the email or request for the whole team. Saved templates show as chips next to the built-in ones. Rename or delete them in **Requests → Templates**.
+
+When the client replies, a green box under their email asks **Which documents did they send?** Tick them and click **Mark as received**, or **Everything received**. If something is still missing, **Keep reminding them about these** makes Kaarbon chase only the rest.
+
+- **Requests** in the sidebar → **New request**, or **Request documents** on a client's page in Contacts.
+- Start from a template (GST monthly, bookkeeping, TDS, ITR, or blank), list the documents, set a **due date**, and check the **preview**: it is exactly what the client receives. `{client}`, `{contact}`, `{month}`, `{last_month}`, `{year}` and `{due_date}` are filled in.
+- **Reminders** (at 10:00 India time, 5 at most by default):
+  - **Gentle:** 7 days before the due date, on the due date, then daily while overdue (every 3 days if there is no due date).
+  - **Every day**, or **every few days**, or off.
+  - Each reminder is a reply in the same conversation and lists **only the documents still missing**.
+- **When the client replies**, reminders stop and the conversation is assigned to you (or the person you chose). Untick **Stop reminders when the client replies** to keep chasing until every item is ticked. Replies from teammates don't count.
+- Tick each document as it arrives (in the conversation or on the Requests page). When everything is ticked, the request is **complete** and reminders stop.
+- **No reply** after the last reminder: the request moves to **No reply** and the conversation is assigned to the person you picked, with a notice.
+- If the client sends the documents in a **new email** instead of replying, Kaarbon assigns that email to the request's owner and notes it on the client's timeline, so someone ticks the items.
+- Requests must be sent from an email ID that is switched on in **Settings → Mailboxes**, because Kaarbon needs to see the client's reply.
+- **Requests** page tabs: Waiting on client, Client replied, No reply, Scheduled, Problems, Done, Monthly. Each request has **Send reminder now**, **Stop/Resume reminders**, **Mark complete** and **Cancel**.
+
+### Monthly requests
+
+- In a request, tick **Send this every month** and pick the day (1–28) and time. Send it to **one client** or **a client group** from Contacts: each client in the group gets their own email (to the client's email, or its first contact with an email). Clients with no email address are skipped and listed on the **Monthly** tab.
+- The due date is set a number of days after sending. Placeholders like `{last_month}` make "GST documents for November 2026 – Eldersberg Pvt Ltd" automatically.
+- **Requests → Monthly** shows the next run and the last result. **Pause**, **Resume** or **Delete** there. Each month runs once, even if the timer runs twice.
+
 ### Assigning mail to a person
 
 - Open an email and click the **person icon** in the toolbar (or **Assignment** in the right panel), then pick a teammate. You can also tick several emails in the list and use **Assign…**.
@@ -202,6 +243,9 @@ If sign-in shows "This app is blocked" or "Access denied", go to **admin.google.
 - Large mailboxes load 100 conversations at a time, with **Load more** at the bottom.
 
 ### Not included yet (good next steps)
+
+- A client upload page (portal). Clients reply by email with attachments instead.
+- Attaching files to new emails and requests.
 
 - Two-way Gmail state: clearing or reading an email in Kaarbon does not archive it or mark it read in Gmail.
 - Attaching files when replying.

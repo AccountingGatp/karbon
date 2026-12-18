@@ -72,3 +72,13 @@ Reply, forward and assignment (migration `20261217180000_reply_forward_assign.sq
 - `threads.assigned_by`/`assigned_at` are stamped by a trigger. Triage `?as=me|none|<profile id>` filters by assignee, and `folder_counts()` returns `assigned`.
 - Sync and send keep working before the migration runs: missing columns are skipped.
 - Tests: `tests/forward.test.mjs`, `tests/reply-forward.test.mjs` (an in-memory database and fake Gmail through `tests/helpers/loader.mjs`; test-only).
+
+New email, send later, document requests (migration `20261218100000_scheduled_requests.sql`):
+- `lib/requests.ts`: pure rules for India time, send-later presets, reminder timing (`nextReminder`), placeholders, request and reminder text, monthly runs and address parsing.
+- `lib/outbox.ts`: `composeEmail` (a new conversation with a `pending:` Gmail thread id until sent), `createRequest`, `createSeries`, plus the timer's `sendDue`, `sendReminders` and `runDueSeries`, `clientReplied` / `clientSentElsewhere`, and the team actions `messageAction` / `requestAction`.
+- `lib/send.ts` `deliver` writes the message row first (status `sending`), sends with an `X-Kaarbon-Message` header, then records the result. The sync skips Gmail's copy by that header. Scheduled rows are claimed `scheduled → sending`, so an email is never sent twice, and rows stuck in `sending` for 15 minutes become `failed` with a warning. Before the migration it falls back to the old flow.
+- API: `POST /api/compose` (`kind: email | request | series`), `POST /api/outbox/:messageId` (cancel, send_now, retry, reschedule, edit), `POST /api/requests/:id` (remind_now, stop, resume, complete, reopen, cancel, retry).
+- UI: `components/Compose.tsx`, `components/RequestCard.tsx`, `components/ClientRequests.tsx`, `app/(app)/requests/page.tsx`. Scheduled and failed controls and the request card are in `ThreadPane`.
+- Tests: `tests/requests.test.mjs` (timing and wording), `tests/outbox.test.mjs` (end to end, with an in-memory database and fake Gmail).
+
+Ease of use (migration `20261218120000_email_templates.sql`): step-by-step `Compose` (who, what, when, message) with a plain-language reminder summary and the settings behind **Change**, click-to-insert placeholders, quick due dates, saved team templates (`email_templates`), `ReceivedBox` under the client's reply in `ThreadPane` (tick what arrived, keep reminding for the rest), a compact request header while a reply waits, the Requests **Templates** tab and tips, and the `/help` page.

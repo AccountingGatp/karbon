@@ -24,6 +24,7 @@ class Q {
   single() { this.one = 2; return this; }
   insert(row) { this.op = 'insert'; this.row = row; return this; }
   update(p) { this.op = 'update'; this.patch = p; return this; }
+  delete() { this.op = 'delete'; return this; }
   // "threads.mailbox_id" reads through the joined parent row
   get(r, c) { if (c.includes('.')) { const [a, b] = c.split('.'); return this.join(r, a)?.[b]; } return r[c]; }
   join(r, name) {
@@ -42,9 +43,13 @@ class Q {
     const cols = new Set(globalThis.__columns?.[this.t] || []);
     const bad = o => Object.keys(o).find(k => cols.size && !cols.has(k));
     if (this.op === 'insert') {
-      const defaults = { messages: { status: 'sent', is_outbound: false, cc_emails: [], to_emails: [], attachments: [] }, threads: { labels: [], draft: '', unread: true, folder: 'inbox' } }[this.t] || {};
+      const defaults = { messages: { status: 'sent', is_outbound: false, cc_emails: [], to_emails: [], attachments: [] }, threads: { labels: [], draft: '', unread: true, folder: 'inbox' },
+        client_requests: { status: 'scheduled', reminder_mode: 'gentle', max_reminders: 5, reminders_sent: 0, failures: 0, stop_on_reply: true, cc_emails: [], created_at: new Date().toISOString() },
+        client_request_items: { done: false, position: 0 },
+        request_series: { active: true, day_of_month: 1, send_time: '10:00', due_days: 7, reminder_mode: 'gentle', max_reminders: 5, stop_on_reply: true, cc_emails: [], to_emails: [], items: [] } }[this.t] || {};
       const list = (Array.isArray(this.row) ? this.row : [this.row]).map(r => ({ id: uid(), ...defaults, ...r }));
       for (const r of list) {
+        if (this.t === 'messages' && globalThis.__oldStatuses && r.status && !['sent', 'scheduled', 'failed'].includes(r.status)) return { data: null, error: { code: '23514', message: 'violates check constraint "messages_status_check"' } };
         const b = bad(r); if (b) return { data: null, error: { code: 'PGRST204', message: `Could not find the '${b}' column` } };
         if (this.t === 'messages' && r.gmail_message_id && rows.some(x => x.gmail_message_id === r.gmail_message_id)) return { data: null, error: { code: '23505', message: 'duplicate' } };
       }
@@ -52,6 +57,9 @@ class Q {
       return { data: this.one ? list[0] : list, error: null };
     }
     let hit = rows.filter(r => this.f.every(fn => fn(r)));
+    if (this.op === 'delete') { for (const r of hit) rows.splice(rows.indexOf(r), 1); return { data: hit, error: null }; }
+    if (this.op === 'update' && this.t === 'threads' && this.patch.gmail_thread_id && hit.some(h => rows.some(o => o !== h && o.mailbox_id === h.mailbox_id && o.gmail_thread_id === this.patch.gmail_thread_id))) return { data: null, error: { code: '23505', message: 'duplicate thread' } };
+    if (this.op === 'update' && this.t === 'messages' && globalThis.__oldStatuses && this.patch.status && !['sent', 'scheduled', 'failed'].includes(this.patch.status)) return { data: null, error: { code: '23514', message: 'violates check constraint "messages_status_check"' } };
     if (this.op === 'update') { const b = bad(this.patch); if (b) return { data: null, error: { code: 'PGRST204', message: `Could not find the '${b}' column` } }; hit.forEach(r => Object.assign(r, this.patch)); return { data: hit, error: null }; }
     for (const [c, asc] of [...this.ord].reverse()) hit = [...hit].sort((a, b) => (a[c] === b[c] ? 0 : (a[c] > b[c] ? 1 : -1) * (asc ? 1 : -1)));
     if (this.lim != null) hit = hit.slice(0, this.lim);

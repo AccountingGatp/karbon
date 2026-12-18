@@ -8,19 +8,22 @@ import { APP_NAME } from '@/lib/brand';
 import { Av, Ic } from './icons';
 import Mark from './Mark';
 import { groupMatchesSearch, groupSelection, type TriageGroup } from '@/lib/triage-groups';
+import Compose, { type ComposeOpts } from './Compose';
 
 type Ctx = {
   me: any; people: any[]; counts: any; refreshCounts: () => void; toast: (t: string) => void; q: string;
   mailboxes: any[]; mailboxClients: any[]; mailboxesReady: boolean; reloadMailboxes: () => Promise<void>;
   clientGroups: TriageGroup[]; groupsReady: boolean;
+  compose: (o?: ComposeOpts) => void; reqCounts: any;
 };
 const AppCtx = createContext<Ctx>({
   me: null, people: [], counts: {}, refreshCounts: () => {}, toast: () => {}, q: '',
-  mailboxes: [], mailboxClients: [], mailboxesReady: false, reloadMailboxes: async () => {}, clientGroups: [], groupsReady: false
+  mailboxes: [], mailboxClients: [], mailboxesReady: false, reloadMailboxes: async () => {}, clientGroups: [], groupsReady: false,
+  compose: () => {}, reqCounts: {}
 });
 export const useApp = () => useContext(AppCtx);
 
-const TITLES: [string, string][] = [['/week', 'My week'], ['/work', 'Work'], ['/contacts', 'Contacts'], ['/settings', 'Settings']];
+const TITLES: [string, string][] = [['/requests', 'Requests'], ['/help', 'Help'], ['/week', 'My week'], ['/work', 'Work'], ['/contacts', 'Contacts'], ['/settings', 'Settings']];
 const mbName = (m: any) => m?.label || m?.email || '';
 
 export default function Shell({ children }: { children: React.ReactNode }) {
@@ -30,6 +33,9 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const [me, setMe] = useState<any>(null);
   const [people, setPeople] = useState<any[]>([]);
   const [counts, setCounts] = useState<any>({});
+  const [reqCounts, setReqCounts] = useState<any>({});
+  const [composeOpts, setComposeOpts] = useState<ComposeOpts | null>(null);
+  const compose = useCallback((o?: ComposeOpts) => setComposeOpts(o || {}), []);
   const [mailboxes, setMailboxes] = useState<any[]>([]);
   const [mailboxClients, setMailboxClients] = useState<any[]>([]);
   const [mailboxesReady, setMailboxesReady] = useState(false);
@@ -56,8 +62,9 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const refreshCounts = useCallback(() => {
     clearTimeout(countTimer.current);
     countTimer.current = setTimeout(async () => {
-      const { data } = await sb().rpc('folder_counts');
+      const [{ data }, rc] = await Promise.all([sb().rpc('folder_counts'), sb().rpc('request_counts')]);
       if (data) setCounts((old: any) => (JSON.stringify(old) === JSON.stringify(data) ? old : data));
+      if (rc?.data) setReqCounts((old: any) => (JSON.stringify(old) === JSON.stringify(rc.data) ? old : rc.data));
     }, 500);
   }, []);
   const toast = useCallback((t: string) => {
@@ -124,14 +131,15 @@ export default function Shell({ children }: { children: React.ReactNode }) {
         refreshCounts();
         // Someone else just assigned an email to me: say so, with a link to it.
         const r = p.new, mine = meRef.current;
-        if (r?.id && mine && r.assignee === mine.id && r.assigned_by && r.assigned_by !== mine.id && r.assigned_at
+        if (r?.id && mine && r.assignee === mine.id && r.assigned_by !== mine.id && r.assigned_at
           && Date.now() - new Date(r.assigned_at).getTime() < 120000 && !told.current.has(r.id + r.assigned_at)) {
           told.current.add(r.id + r.assigned_at);
-          const by = peopleRef.current.find((x: any) => x.id === r.assigned_by)?.full_name || 'Someone';
+          const by = r.assigned_by ? peopleRef.current.find((x: any) => x.id === r.assigned_by)?.full_name || 'Someone' : 'Kaarbon';
           setNudge({ id: r.id, text: `${by} assigned you: ${r.subject || '(no subject)'}` });
           clearTimeout(nudgeTimer.current); nudgeTimer.current = setTimeout(() => setNudge(null), 12000);
         } clearTimeout(groupsTimer.current); groupsTimer.current = setTimeout(reloadGroups, 1200);
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'client_requests' }, () => refreshCounts())
       .subscribe();
     const iv = setInterval(refreshCounts, 60000);
     const onFocus = () => { refreshCounts(); };
@@ -153,10 +161,13 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); search.current?.focus(); }
+      // "c" writes a new email (not while typing somewhere)
+      const t = e.target as HTMLElement;
+      if (e.key === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(t?.tagName) && !t?.isContentEditable && !document.querySelector('.cmpx')) { e.preventDefault(); compose(); }
     };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
-  }, []);
+  }, [compose]);
 
   const f = sp.get('f') || 'inbox';
   const g = sp.get('cl');
@@ -199,8 +210,8 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const shownGroups = clientGroups.filter(gr => !qg || gr.name.toLowerCase().includes(qg) || groupMatchesSearch(gr, cq).length > 0);
   const needSearch = Boolean(cq) || clientGroups.length + clientGroups.reduce((n,g) => n + g.members.length,0) > 6;
 
-  const ctx = useMemo(() => ({ me, people, counts, refreshCounts, toast, q, mailboxes, mailboxClients, mailboxesReady, reloadMailboxes, clientGroups, groupsReady }),
-    [me, people, counts, refreshCounts, toast, q, mailboxes, mailboxClients, mailboxesReady, reloadMailboxes, clientGroups, groupsReady]);
+  const ctx = useMemo(() => ({ me, people, counts, refreshCounts, toast, q, mailboxes, mailboxClients, mailboxesReady, reloadMailboxes, clientGroups, groupsReady, compose, reqCounts }),
+    [me, people, counts, refreshCounts, toast, q, mailboxes, mailboxClients, mailboxesReady, reloadMailboxes, clientGroups, groupsReady, compose, reqCounts]);
 
   return (
     <AppCtx.Provider value={ctx}>
@@ -256,11 +267,13 @@ export default function Shell({ children }: { children: React.ReactNode }) {
 
 
             <div className="sb-gap" />
+            {nb('/requests', 'Requests', path.startsWith('/requests'), (reqCounts.replied || 0) + (reqCounts.no_response || 0) + (reqCounts.failed || 0) || '', reqCounts.failed ? 'hot' : '', 'check')}
             {nb('/week', 'My week', path.startsWith('/week'), '', '', 'cal')}
             {nb('/work', 'Work', path.startsWith('/work'), '', '', 'brief')}
             {nb('/contacts?t=my', 'Contacts', onContacts && collapsed, '', '', 'users')}
             {onContacts && !collapsed && contactViews.map(([k, label]) => nb(k === 'my' ? '/contacts' : '/contacts?t=' + k, label, contactTab === k, '', 'sub'))}
             {nb('/settings', 'Settings', path.startsWith('/settings'), '', '', 'gear')}
+            {nb('/help', 'Help', path.startsWith('/help'), '', '', 'spark')}
           </nav>
           <div className="sb-user">
             <Av name={me?.full_name || '?'} />
@@ -280,6 +293,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
               <kbd>Ctrl K</kbd>
             </label>
             <div className="ph-r">
+              <button className="pri newmail" onClick={() => compose()} title="New email (c)"><Ic k="mail" /><span>New email</span></button>
               <Link className="sb-ic" href="/work?new=1" title="New work" aria-label="New work"><Ic k="plus" /></Link>
               <Link className="sb-ic" href="/triage?f=inbox" title="Triage" aria-label="Go to Triage"><Ic k="inbox" /></Link>
             </div>
@@ -288,6 +302,10 @@ export default function Shell({ children }: { children: React.ReactNode }) {
         </section>
       </div>
       <div id="toast" className={msg ? 'on' : ''} role="status" aria-live="polite">{msg}</div>
+      {composeOpts && me && (
+        <Compose opts={composeOpts} onClose={() => setComposeOpts(null)} me={me} people={people} mailboxes={mailboxes}
+          groups={clientGroups.map((g: any) => ({ id: g.id, name: g.name }))} toast={toast} onDone={refreshCounts} />
+      )}
       {nudge && (
         <div className="nudge" role="status" aria-live="polite">
           <Ic k="user" /><span>{nudge.text}</span>

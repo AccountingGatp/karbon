@@ -171,3 +171,24 @@ test('the firm’s own domain on a client never sorts the team’s mail to it', 
   await w.deliverTo(ACC, gm({ id: 'i1', thread: 'acc-i', from: 'Sir <sir@gatpsolutions.com>', subject: 'Lunch?', rfc: '<l1@g>', text: 'Lunch at 1?' }));
   assert.equal(w.T.threads[0].client_id, null);
 });
+
+test('before the 20261218100000 database update, replies and scheduled emails still send', async () => {
+  const w = world({ columns: { messages: ['thread_id', 'gmail_message_id', 'from_name', 'from_email', 'to_emails', 'cc_emails', 'sent_at', 'body_text', 'body_html', 'snippet', 'rfc_message_id', 'is_outbound', 'attachments', 'id', 'status', 'mode', 'created_by', 'send_mailbox_id', 'fwd_from_email', 'fwd_from_name'] } });
+  globalThis.__oldStatuses = true;
+  try {
+    await w.deliverTo(ACC, forward);
+    const th = w.T.threads[0];
+    await deliver(th.id, { to: ['ravi@eldersberg.com'], text: 'Hi', mode: 'reply', userId: 'u1' });
+    assert.equal(w.sent.length, 1);
+    const out = w.T.messages.find(m => m.is_outbound);
+    assert.equal(out.status, 'sent'); assert.equal(out.created_by, 'u1');
+    await schedule(th.id, { to: ['ravi@eldersberg.com'], text: 'Later', mode: 'reply', at: new Date().toISOString() });
+    const row = w.T.messages.find(m => m.status === 'scheduled');
+    await deliver(th.id, { to: row.to_emails, text: row.body_text, mode: 'reply', existingId: row.id });
+    assert.equal(row.status, 'sent');
+    assert.equal(w.sent.length, 2);
+    // and a second run does not send it again
+    assert.equal(await deliver(th.id, { to: row.to_emails, text: row.body_text, mode: 'reply', existingId: row.id }), null);
+    assert.equal(w.sent.length, 2);
+  } finally { globalThis.__oldStatuses = false; }
+});

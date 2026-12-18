@@ -3,7 +3,7 @@ import { gmailFor, hdr, htmlToText, parseAddr, parseList, walk } from './gmail';
 import { decodeEntities, looksAutomated } from './text';
 import { domainOf, mailboxDomains, PUBLIC_DOMAINS } from './domains';
 import { forwardedFromClient } from './forward';
-import { deliver } from './send';
+import { KAARBON_HEADER } from './send';
 import { errorStatus, getInitialDays, LIVE_PAGE_SIZE, runMailboxBatch, type SyncResult } from './sync-engine';
 import { acquireSyncLease, releaseSyncLease, loadSyncState, saveSyncState, readSetting, writeSetting } from './sync-store';
 
@@ -11,7 +11,7 @@ type DB = ReturnType<typeof supabaseAdmin>;
 
 // Which client does a sender belong to? A person in Contacts, the client's own
 // address, then the client's email domains (never a free provider like gmail.com).
-async function matchClient(db: DB, email?: string) {
+export async function matchClient(db: DB, email?: string) {
   if (!email || !email.includes('@')) return null;
   const e = email.toLowerCase();
   const { data: c, error: contactsError } = await db.from('contacts').select('client_id').ilike('email', e).not('client_id', 'is', null).limit(1);
@@ -35,13 +35,14 @@ const autoLow = () => (process.env.AUTO_LOW_PRIORITY || 'true').toLowerCase() !=
 
 // Recompute the summary fields on a thread from its messages.
 export async function refreshThread(db: DB, id: string, opts: { inbound?: boolean; strict?: boolean } = {}) {
-  const cols = 'from_name,from_email,is_outbound,sent_at,snippet,body_text,attachments,status';
+  const cols = 'from_name,from_email,is_outbound,sent_at,snippet,body_text,attachments,status,to_emails';
   const read = (c: string) => db.from('messages').select(c).eq('thread_id', id).order('sent_at') as any;
   let { data: ms, error: messagesError }: { data: any[] | null; error: any } = await read(cols + ',fwd_from_email,fwd_from_name');
   if (messagesError && missingColumn(messagesError)) ({ data: ms, error: messagesError } = await read(cols));
   if (opts.strict && messagesError) throw messagesError;
   if (!ms?.length) return;
-  const sent = ms.filter(x => x.status !== 'scheduled');
+  // Only emails that actually went out (not scheduled, sending, failed or cancelled).
+  const sent = ms.filter(x => !x.status || x.status === 'sent');
   const last = sent[sent.length - 1] || ms[ms.length - 1];
   const upd: any = {
     last_message_at: last.sent_at,
@@ -53,6 +54,8 @@ export async function refreshThread(db: DB, id: string, opts: { inbound?: boolea
       : x.fwd_from_email ? `${x.fwd_from_name || x.fwd_from_email} via ${String(x.from_name || x.from_email).split(' ')[0]}`
       : x.from_name || x.from_email))))
   };
+  // A conversation we started and nobody has answered yet: show who it went to.
+  if (upd.participants.length === 1 && upd.participants[0] === 'Me' && ms[0]?.to_emails?.length) upd.participants = ['To: ' + ms[0].to_emails[0]];
   if (opts.inbound) {
     upd.unread = true;
     const { data: t, error: threadError } = await db.from('threads').select('folder').eq('id', id).single();
@@ -104,6 +107,12 @@ export async function importMessage(gmail: any, mb: any, id: string) {
   const subject = hdr(m, 'Subject') || '(no subject)';
   const to = parseList(hdr(m, 'To'));
   const rfcId = hdr(m, 'Message-ID') || hdr(m, 'Message-Id');
+  // Gmail's copy of an email Kaarbon itself sent: it is already on its conversation.
+  const kid = (hdr(m, KAARBON_HEADER) || '').trim();
+  if (/^[0-9a-f-]{36}$/i.test(kid)) {
+    const { data: mine } = await db.from('messages').select('id, gmail_message_id').eq('id', kid).maybeSingle();
+    if (mine) { if (!mine.gmail_message_id) await db.from('messages').update({ gmail_message_id: id }).eq('id', kid); return false; }
+  }
   // A teammate forwarded a client's email: the client is the real sender.
   const fwd = outbound ? null : forwardedFromClient({ fromEmail: from.email, subject, text, internal: [...mailboxDomains(), domainOf(mb.email)] });
   const who = fwd?.email || from.email;
@@ -167,6 +176,16 @@ export async function importMessage(gmail: any, mb: any, id: string) {
   // A historical message should not reopen an already-cleared conversation.
   await refreshThread(db, th.id, { inbound: !outbound && (!th.last_message_at || sentAt >= th.last_message_at), strict: true });
   if (!outbound && th.client_id) await db.from('activity').insert({ client_id: th.client_id, thread_id: th.id, text: `Email received: ${subject}` });
+  // A client (not a teammate) answered: a document request on this conversation stops chasing them.
+  const internal = [...mailboxDomains(), domainOf(mb.email)];
+  if (!outbound && !internal.includes(domainOf(from.email))) {
+    try {
+      const ob = await import('./outbox');
+      const n = await ob.clientReplied(db, th.id, from.email, sentAt);
+      if (!n && body.att?.length) await ob.clientSentElsewhere(db, th.id, th.client_id, from.email, subject);
+    }
+    catch (e: any) { console.error('request reply check failed', e?.message); }
+  }
   return true;
 }
 
@@ -248,19 +267,13 @@ export async function runTick() {
     if (wakeError) throw wakeError;
     out.woke = woke?.length || 0;
 
-    const { data: due, error: dueError } = await db.from('messages').select('*').eq('status', 'scheduled').lte('sent_at', now).limit(20);
-    if (dueError) throw dueError;
-    // Leave a mailbox-sync budget. Due messages remain scheduled for the next tick.
-    for (const m of due || []) {
-      if (Date.now() + 10_000 >= started + 20_000) break;
-      try {
-        await deliver(m.thread_id, { to: m.to_emails, cc: m.cc_emails, text: m.body_text, mode: m.mode || 'reply', existingId: m.id });
-        out.sent++;
-      } catch (e: any) {
-        await db.from('messages').update({ status: 'failed' }).eq('id', m.id);
-        console.error('scheduled send failed', e?.message);
-      }
-    }
+    // Monthly requests, then emails due to go out, then reminders. Leave time for mailbox sync.
+    const outbox = await import('./outbox');
+    const sendUntil = started + 25_000;
+    try { out.series = await outbox.runDueSeries(db, new Date(), sendUntil); } catch (e: any) { console.error('monthly requests failed', e?.message); }
+    const due = await outbox.sendDue(db, new Date(), sendUntil);
+    out.sent = due.sent; out.failed = due.failed;
+    try { Object.assign(out, await outbox.sendReminders(db, new Date(), sendUntil)); } catch (e: any) { console.error('reminders failed', e?.message); }
 
     const { data: mbs, error: mailboxesError } = await db.from('mailboxes').select('*').order('id');
     if (mailboxesError) throw mailboxesError;

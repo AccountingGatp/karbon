@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { sb } from '@/lib/supabase/client';
 import ClientMailboxes from '@/components/ClientMailboxes';
+import ClientRequests from '@/components/ClientRequests';
 import { useApp } from '@/components/Shell';
 import { Av, rel } from '@/components/icons';
 import { categoryLabel, contactKey, defaultContactForm, emptyFacets, pagination, selectPage,
@@ -39,7 +40,7 @@ function Pager({result,loading,onPage,onSize,compact=false}:{result:DirectoryRes
 
 function Contacts(){
   const sp=useSearchParams(),router=useRouter();
-  const {toast,q,me,people:team}=useApp();
+  const {toast,q,me,people:team,compose}=useApp();
   const rawTab=sp.get('t')||'my';
   const tab=(Object.hasOwn(TABS,rawTab)?rawTab:'my') as keyof typeof TABS;
   const cid=sp.get('c'),pid=sp.get('p'),gid=sp.get('g'),sid=sp.get('s'),categoryRoute=sp.get('category');
@@ -296,7 +297,11 @@ function Contacts(){
         <div className="directory-detail-title">
           <Av name={detail.record.name} square={detail.recordType==='client'&&detail.record.kind!=='Individual'}/>
           <div><h2>{detail.record.name}</h2><p className="mu">{detail.record.kind||'Person'} · {categoryLabel(detail.record.contact_type)}</p></div>
-          <button className="pri" onClick={editDetail}>Edit contact</button>
+          <div className="detail-actions">
+            <button onClick={()=>compose({kind:'email',clientId:detail.recordType==='client'?detail.record.id:detail.record.client_id||null,to:detail.record.email||undefined})}>Email</button>
+            {(detail.recordType==='client'||detail.record.client_id)&&<button onClick={()=>compose({kind:'request',clientId:detail.recordType==='client'?detail.record.id:detail.record.client_id,to:detail.record.email||undefined})}>Request documents</button>}
+            <button className="pri" onClick={editDetail}>Edit contact</button>
+          </div>
         </div>
         <div className="directory-detail-info panel">
           <div><span>Email</span><strong>{detail.record.email||'—'}</strong></div><div><span>Phone</span><strong>{detail.record.phone||'—'}</strong></div>
@@ -308,6 +313,7 @@ function Contacts(){
         <div className="two" style={{marginTop:16}}>
           <div className="panel"><h3>{detail.recordType==='contact'?'Organization emails':'Emails'}</h3>{detail.threads.length?detail.threads.map(t=><p key={t.id} className="directory-detail-item"><Link href={`/triage?f=${t.folder}&id=${t.id}`}>{t.subject}</Link><br/><span className="mu sm">{(t.participants||[]).join(', ')} · {t.last_message_at?rel(t.last_message_at):''}</span></p>):<p className="mu">No linked emails yet.</p>}</div>
           <div className="panel"><h3>{detail.recordType==='contact'?'Organization work':'Work'}</h3>{detail.work.length?detail.work.map(w=><p key={w.id} className="directory-detail-item"><Link href={`/work?open=${w.id}`}>{w.title}</Link> <span className="mu sm">· {w.status}</span></p>):<p className="mu">No linked work yet.</p>}</div>
+          {detail.recordType==='client'&&<ClientRequests key={'rq'+detail.record.id} clientId={detail.record.id} clientName={detail.record.name} email={detail.record.email}/>}
           {detail.recordType==='client'&&<ClientMailboxes key={detail.record.id} clientId={detail.record.id} clientName={detail.record.name} domains={detail.record.email_domains}/>}
           {detail.recordType==='client'&&<div className="panel"><h3>People</h3>{detail.contacts.length?detail.contacts.map(p=><p key={p.id} className="directory-detail-item"><Link href={'/contacts?p='+p.id}>{p.name}</Link><br/><span className="mu sm">{p.email||'—'} · {p.phone||'—'}</span></p>):<p className="mu">No linked people.</p>}</div>}
           <div className="panel feed"><h3>Timeline</h3>{detail.activity.length?detail.activity.map(a=><p key={a.id}>{a.text}<br/><span className="mu sm">{rel(a.created_at)}</span></p>):<p className="mu">No activity yet.</p>}</div>
