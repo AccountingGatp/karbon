@@ -30,7 +30,6 @@ function Settings() {
   const [rosterError, setRosterError] = useState('');
   const [clients, setClients] = useState<any[]>([]);
   const [prefs, setPrefs] = useState<{ automated: string; sentFromGmail: string } | null>(null);
-  const [olderBusy, setOlderBusy] = useState('');
 
   const admin = me && ['admin', 'partner'].includes(me.role);
 
@@ -57,24 +56,19 @@ function Settings() {
     if (patch.action) return toast(j.moved ? `${j.moved} automatic emails moved back to Triage.` : 'Nothing to move.');
     setPrefs(j); toast(msg);
   };
-  const importOlder = async (m: any, range: string) => {
-    if (!range) return;
-    if (range !== 'cancel' && !confirm(`Import older mail for ${m.email} (${range === '3m' ? 'last 3 months' : range === '1y' ? 'last year' : 'everything'})? It runs in the background and Triage stays live while it works.`)) return;
-    setOlderBusy(m.id);
-    try {
-      const r = await fetch(`/api/mailboxes/${m.id}/older`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ range }) });
-      const j = await r.json().catch(() => ({}));
-      toast(j.message || j.error || (r.ok ? 'Done.' : 'Could not start.'));
-    } finally { setOlderBusy(''); load(); }
-  };
   // What a mailbox is doing, in plain words.
   const statusOf = (m: any) => {
     if (m.sync_enabled === false) return <span className="mu">Off</span>;
-    if (m.last_error && !m.last_error.startsWith('Sync paused:')) return <span style={{ color: 'var(--rd)' }} title={m.last_error}>Error: {m.last_error}</span>;
-    if (m.last_error) return <span className="mu" title={m.last_error}>{m.last_error}</span>;
-    if (m.sync_note) return <span className="sync-note"><span className="dot" />{m.sync_note}</span>;
-    if (m.last_synced_at || m.history_id) return 'OK · live';
-    return <span className="mu">Starting the first import…</span>;
+    if (m.last_error && !m.last_error.startsWith('Sync paused:')) return <span style={{ color: 'var(--rd)' }} title={m.last_error}>Problem: {m.last_error}</span>;
+    if (m.last_error) return <span className="mu" title={m.last_error}>Paused for a moment (Gmail limit) · carries on by itself</span>;
+    if (m.sync_note) {
+      const n = /([\d,]+) imported/.exec(m.sync_note);
+      const text = /^Importing recent/.test(m.sync_note) ? `Live · loading past mail${n ? ` (${n[1]} so far)` : ''}`
+        : /^Catching up/.test(m.sync_note) ? 'Live · catching up on missed mail' : m.sync_note;
+      return <span className="sync-note" title="New mail shows straight away. Older mail keeps loading in the background."><span className="dot" />{text}</span>;
+    }
+    if (m.last_synced_at || m.history_id) return 'Live';
+    return <span className="mu">Connecting… first mail in a minute or two</span>;
   };
   const lastSeen = (m: any) => m.last_checked_at || m.last_synced_at;
   const stale = (m: any) => m.sync_enabled !== false && lastSeen(m) && Date.now() - Date.parse(lastSeen(m)) > 15 * 60_000;
@@ -140,7 +134,7 @@ function Settings() {
         <h3>Mailboxes</h3>
         <p className="mu" style={{ marginTop: 0 }}>Switch off a mailbox to stop syncing it and hide its mail from Triage. To link a client&apos;s email IDs, open the client in <Link href="/contacts?t=orgs">Contacts</Link> and add them under Email IDs.</p>
         <div className="scroll"><table className="mbx-table">
-          <thead><tr><th>Mailbox</th><th>Show in Triage</th><th>Client</th><th>Last checked</th><th>Status</th>{admin && <th>Older mail</th>}</tr></thead>
+          <thead><tr><th>Mailbox</th><th>Show in Triage</th><th>Client</th><th>Last checked</th><th>Status</th></tr></thead>
           <tbody>{mbs.map(m => (
             <tr key={m.id} className={m.sync_enabled === false ? 'off' : ''}>
               <td><b>{m.email}</b>{m.label ? <span className="mu sm"> · {m.label}</span> : null}</td>
@@ -150,16 +144,6 @@ function Settings() {
               <td>{m.client_id ? <Link href={`/contacts?c=${m.client_id}`}>{clientName(m.client_id)}</Link> : <span className="mu">Not linked</span>}</td>
               <td className={stale(m) ? 'stale' : ''} title={stale(m) ? 'No contact with Gmail for over 15 minutes. Check the 5-minute timer (SETUP.md, step 5).' : undefined}>{lastSeen(m) ? rel(lastSeen(m)) : 'Not yet'}</td>
               <td>{statusOf(m)}</td>
-              {admin && <td>
-                {/Importing older/.test(m.sync_note || '')
-                  ? <button className="lk" disabled={olderBusy === m.id} onClick={() => importOlder(m, 'cancel')}>Stop</button>
-                  : <select value="" disabled={olderBusy === m.id || m.sync_enabled === false} onChange={e => importOlder(m, e.target.value)} aria-label={`Import older mail for ${m.email}`}>
-                      <option value="">Import…</option>
-                      <option value="3m">Last 3 months</option>
-                      <option value="1y">Last year</option>
-                      <option value="all">Everything</option>
-                    </select>}
-              </td>}
             </tr>
           ))}</tbody>
         </table></div>

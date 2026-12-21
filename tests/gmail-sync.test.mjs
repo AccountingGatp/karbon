@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   runMailboxBatch, MAX_MESSAGES_PER_BATCH, MIN_RETRY_MS, retryDelay,
-  isQuotaError, initialQuery, getInitialDays, olderJob, progressNote
+  isQuotaError, initialQuery, getInitialDays, progressNote,
+  SYNC_UNITS_PER_MINUTE, NEWEST_RESERVE, GMAIL_COST
 } from '../lib/sync-engine.ts';
 import { acquireSyncLease, releaseSyncLease } from '../lib/sync-store.ts';
 
@@ -13,6 +14,7 @@ function fixture({ mailbox = {}, pages = [], existing = [], behavior = {} } = {}
   const seen = new Set(existing), calls = [], completed = [], saved = [];
   const d = {
     now: () => now,
+    wait: async ms => { calls.push(['wait', ms]); now += ms; },
     load: async () => clone(persisted),
     save: async s => { persisted = clone(s); saved.push(clone(s)); },
     profile: async () => { calls.push(['profile']); return '1000'; },
@@ -29,7 +31,7 @@ function fixture({ mailbox = {}, pages = [], existing = [], behavior = {} } = {}
   return {
     d, seen, calls, completed, saved, advance: n => { now += n; },
     get state() { return persisted; }, get checkpoint() { return checkpoint; },
-    batch: (cap = MAX_MESSAGES_PER_BATCH, ms = 45000, extra = {}) => runMailboxBatch(mailbox, d, now + ms, 30, { maxMessages: cap, concurrency: 1, ...extra })
+    batch: (cap = MAX_MESSAGES_PER_BATCH, ms = 45000, extra = {}) => runMailboxBatch(mailbox, d, now + ms, 30, { maxMessages: cap, concurrency: 1, unitsPerMinute: 1e9, ...extra })
   };
 }
 
@@ -70,11 +72,11 @@ test('quota error preserves failed ID plus all later IDs and resumes without dup
   assert.deepEqual(f.calls.filter(x => x[0]==='import').map(x=>x[1]), ['existing','a','b','b','c']);
 });
 
-test('consecutive quota failures increase delay with a cap', async () => {
+test('Gmail rate limits: retry after the minute rolls over, a little longer each time, at most 5 minutes', async () => {
   const f = fixture({ pages: [{ ids: ['a'] }], behavior: { importOne: async () => { throw quotaError; } } });
-  await f.batch(); const first = f.state.notBefore - f.d.now();
-  f.advance(first + 1); await f.batch(); const second = f.state.notBefore - f.d.now();
-  assert.equal(first, MIN_RETRY_MS); assert.equal(second, first * 2);
+  const delays = [];
+  for (let i = 0; i < 7; i++) { await f.batch(); const ms = f.state.notBefore - f.d.now(); delays.push(ms); f.advance(ms + 1); }
+  assert.deepEqual(delays, [65000, 125000, 185000, 245000, 300000, 300000, 300000]);
   assert.equal(retryDelay(100), 900000);
   assert.equal(isQuotaError({ response: { status: 403, data: { error: { errors: [{ reason: 'userRateLimitExceeded' }] } } } }), true);
   assert.equal(isQuotaError({ code: 401, message: 'Unauthorized' }), false);
@@ -318,31 +320,196 @@ test('a quick check only reads new mail, and is not held back by the normal paus
   assert.equal(f.checkpoint, '70');
 });
 
-test('a quick check during the first import does not touch the long import', async () => {
+test('a quick check during the first import brings new mail first, then helps the import along', async () => {
   const f = fixture({ pages: [{ ids: ['old1', 'old2'], nextPageToken: null }] });
   f.d.listHistory = async () => ({ ids: ['new1'], historyId: '1001' });
   await f.batch(100, 25000, { quick: true });
-  assert.equal(f.seen.has('new1'), true);
-  assert.equal(f.seen.has('old1'), false);
-  assert.equal(f.state.mode, 'initial');
+  const order = f.calls.filter(c => c[0] === 'import').map(c => c[1]);
+  assert.deepEqual(order, ['new1', 'old1', 'old2']);
+  assert.equal(f.state.mode, 'history');
 });
 
-test('older mail imports in the background after the mailbox is live, then stops', async () => {
+test('an older-mail import started before this update is stopped, nothing else changes', async () => {
   const f = fixture({ mailbox: { history_id: '50' }, pages: [{ ids: [], historyId: '55' }] });
   await f.d.save({ version: 2, mode: 'history', baseHistoryId: '50', targetHistoryId: null, query: null, pageToken: null, pending: [], lastPage: false, notBefore: 0, failures: 0,
-    older: olderJob(0, 1790000000000, 'everything'), imported: 0 });
-  const pages = { null: { ids: ['o1', 'o2'], nextPageToken: 't2' }, t2: { ids: ['o3'], nextPageToken: null } };
-  f.d.listQuery = async (q, token) => { assert.match(q, /after:0 before:1790000001/); return pages[token]; };
+    older: { query: 'after:0 before:1790000001 -in:chats', pageToken: null, pending: ['o1'], lastPage: false, label: 'everything' }, imported: 7 });
+  f.d.listQuery = async () => { throw new Error('older mail must not be searched'); };
   const r = await f.batch();
   assert.equal(r.status, 'complete');
-  assert.equal(['o1', 'o2', 'o3'].every(id => f.seen.has(id)), true);
+  assert.equal(f.seen.has('o1'), false);
   assert.equal(f.state.older, null);
   assert.equal(f.checkpoint, '55');
+});
+
+// ---- Newest first: the latest email always shows, whatever else is going on ----
+const withNewest = (f, newest, saved = []) => {
+  const db = new Set(saved);
+  f.d.listNewest = async () => { f.calls.push(['newest']); return newest; };
+  f.d.known = async ids => new Set(ids.filter(id => db.has(id) || f.seen.has(id)));
+  return db;
+};
+
+test('newest: during a huge first import, the latest emails are imported first, newest first', async () => {
+  const f = fixture({ pages: [{ ids: Array.from({ length: 250 }, (_, i) => 'old' + i), nextPageToken: '1' }] });
+  f.d.listHistory = async () => ({ ids: Array.from({ length: 300 }, (_, i) => 'h' + i), nextPageToken: 'more', historyId: '2000' });
+  withNewest(f, ['n3', 'n2', 'n1']);
+  await f.batch(20);
+  const imports = f.calls.filter(c => c[0] === 'import').map(c => c[1]);
+  assert.deepEqual(imports.slice(0, 3), ['n3', 'n2', 'n1'], 'the three newest emails come before anything else');
+  assert.equal(f.calls.findIndex(c => c[0] === 'newest') < f.calls.findIndex(c => c[0] === 'import'), true);
+});
+
+test('newest: a quick check (Triage open) during the first import still brings the latest email', async () => {
+  const f = fixture({ pages: [{ ids: ['old1', 'old2', 'old3'], nextPageToken: '1' }, { ids: ['old4'] }] });
+  f.d.listHistory = async () => ({ ids: [], historyId: '1000' });
+  withNewest(f, ['latest']);
+  await f.batch(2); // the import starts and is still running
+  assert.equal(f.state.mode, 'initial');
+  assert.equal(f.state.failures, 0);
+  f.d.listNewest = async () => ['brand-new', 'latest'];
+  const r = await f.batch(MAX_MESSAGES_PER_BATCH, 22000, { quick: true });
+  assert.equal(f.seen.has('brand-new'), true);
+  assert.equal(f.calls.filter(c => c[0] === 'import' && c[1] === 'latest').length, 1, 'an email already saved is never fetched again');
+  assert.equal(f.calls.filter(c => c[0] === 'import')[2][1], 'brand-new', 'the new email comes before the rest of the import');
+});
+
+test('newest: already-saved emails cost no Gmail fetch', async () => {
+  const f = fixture({ mailbox: { history_id: '50' }, pages: [{ ids: [], historyId: '51' }] });
+  withNewest(f, ['a', 'b', 'c'], ['a', 'b', 'c']);
+  await f.batch();
+  assert.equal(f.calls.filter(c => c[0] === 'import').length, 0);
+});
+
+test('newest: one broken email does not stop the others or the sync', async () => {
+  const f = fixture({ mailbox: { history_id: '50' }, pages: [{ ids: [], historyId: '51' }], behavior: {
+    importOne: async id => { if (id === 'bad') throw new Error('cannot parse'); }
+  }});
+  withNewest(f, ['x1', 'bad', 'x2']);
+  const r = await f.batch();
+  assert.equal(r.status, 'complete');
+  assert.equal(f.seen.has('x1') && f.seen.has('x2'), true);
+  assert.equal(f.checkpoint, '51');
+});
+
+test('newest: a Gmail rate limit pauses the run safely', async () => {
+  const f = fixture({ mailbox: { history_id: '50' }, pages: [{ ids: [], historyId: '51' }], behavior: {
+    importOne: async () => { throw Object.assign(new Error('Quota exceeded'), { code: 429 }); }
+  }});
+  withNewest(f, ['x1']);
+  const r = await f.batch();
+  assert.equal(r.status, 'backoff');
+  assert.equal(f.checkpoint, '50', 'the history cursor does not move');
 });
 
 test('plain-language progress for Settings', () => {
   assert.equal(progressNote({ mode: 'initial', imported: 2340 }), 'Importing recent mail · 2,340 imported so far');
   assert.equal(progressNote({ mode: 'history', gap: { query: 'x' } }), 'Catching up on missed mail');
-  assert.equal(progressNote({ mode: 'history', older: { query: 'x', label: 'last year' }, imported: 12 }), 'Importing older mail (last year) · 12 imported so far');
   assert.equal(progressNote({ mode: 'history' }), null);
 });
+
+test('one email Gmail can never return is skipped after 3 tries; the import finishes', async () => {
+  const f = fixture({ pages: [{ ids: ['a', 'broken', 'c'] }], behavior: {
+    importOne: async id => { if (id === 'broken') throw new Error('Invalid message format'); }
+  }});
+  const results = [];
+  for (let run = 0; run < 3; run++) { results.push((await f.batch()).status); f.advance(60 * 60_000); }
+  assert.deepEqual(results, ['error', 'error', 'complete']);
+  assert.equal(f.seen.has('a') && f.seen.has('c'), true);
+  assert.equal(f.state.skipped, undefined, 'saved state is fresh after completing');
+  assert.equal(f.checkpoint, '1000');
+});
+
+test('rate limits and network blips never count towards skipping an email', async () => {
+  let n = 0;
+  const f = fixture({ pages: [{ ids: ['a'] }], behavior: {
+    importOne: async () => { if (n++ < 5) throw Object.assign(new Error('Quota exceeded'), { code: 429 }); }
+  }});
+  for (let run = 0; run < 6; run++) { await f.batch(); f.advance(24 * 60 * 60_000); }
+  assert.equal(f.seen.has('a'), true);
+});
+
+test('after a failure, a quick check still brings the newest mail but leaves the rest for the retry', async () => {
+  const f = fixture({ mailbox: { history_id: '50' }, behavior: {
+    list: async () => { throw new Error('database unavailable'); }
+  }});
+  const saved = new Set();
+  f.d.known = async ids => new Set(ids.filter(id => saved.has(id) || f.seen.has(id)));
+  f.d.listNewest = async () => ['old-news'];
+  assert.equal((await f.batch()).status, 'error');
+  f.d.listNewest = async () => ['LATEST', 'old-news'];
+  const r = await f.batch(MAX_MESSAGES_PER_BATCH, 22000, { quick: true });
+  assert.equal(f.seen.has('LATEST'), true);
+  assert.equal(r.retrying, true);
+  assert.equal(f.state.failures, 1, 'the retry is still pending');
+  assert.equal(f.checkpoint, '50');
+});
+
+test('after a Gmail rate limit, even quick checks wait', async () => {
+  const f = fixture({ mailbox: { history_id: '50' }, behavior: {
+    list: async () => { throw Object.assign(new Error('Quota exceeded'), { code: 429 }); }
+  }});
+  f.d.listNewest = async () => [];
+  assert.equal((await f.batch()).status, 'backoff');
+  f.d.listNewest = async () => ['LATEST'];
+  const r = await f.batch(MAX_MESSAGES_PER_BATCH, 22000, { quick: true });
+  assert.equal(r.status, 'backoff');
+  assert.equal(f.seen.has('LATEST'), false);
+});
+
+// ---- Gmail's per-mailbox limit (6,000 units a minute; a full email costs 60) ----
+test("pacing: one run never uses more than its share of Gmail's minute, and ends quietly", async () => {
+  const ids = Array.from({ length: 400 }, (_, i) => 'm' + i);
+  const f = fixture({ pages: [{ ids }] });
+  const r = await f.batch(MAX_MESSAGES_PER_BATCH, 45000, { unitsPerMinute: SYNC_UNITS_PER_MINUTE, concurrency: 4 });
+  assert.equal(r.status, 'pending', 'not an error, not a pause');
+  assert.equal(f.state.failures, 0);
+  const units = f.state.usage.reduce((a, [, u]) => a + u, 0);
+  assert.ok(units <= SYNC_UNITS_PER_MINUTE - NEWEST_RESERVE, `used ${units}`);
+  assert.equal(f.seen.size, Math.floor((SYNC_UNITS_PER_MINUTE - NEWEST_RESERVE - GMAIL_COST.profile - GMAIL_COST.list) / GMAIL_COST.get));
+});
+
+test('pacing: with a longer run it waits for the minute to roll over instead of hitting the limit', async () => {
+  const ids = Array.from({ length: 150 }, (_, i) => 'm' + i);
+  const f = fixture({ pages: [{ ids }] });
+  const r = await f.batch(MAX_MESSAGES_PER_BATCH, 200000, { unitsPerMinute: SYNC_UNITS_PER_MINUTE, concurrency: 4 });
+  assert.equal(r.status, 'complete');
+  assert.equal(f.seen.size, 150);
+  assert.ok(f.calls.some(c => c[0] === 'wait'));
+});
+
+test('pacing: the usage is remembered between runs, and the next minute carries on', async () => {
+  const ids = Array.from({ length: 200 }, (_, i) => 'm' + i);
+  const f = fixture({ pages: [{ ids }] });
+  const opt = { unitsPerMinute: SYNC_UNITS_PER_MINUTE, concurrency: 4 };
+  await f.batch(MAX_MESSAGES_PER_BATCH, 45000, opt);
+  const first = f.seen.size;
+  f.advance(MIN_RETRY_MS + 1);              // the cron comes back a little later
+  f.advance(-MIN_RETRY_MS + 5000);          // ... but pretend only 5 s passed: still the same minute
+  await f.batch(MAX_MESSAGES_PER_BATCH, 45000, { ...opt, quick: true });
+  assert.equal(f.seen.size, first, 'nothing more in the same minute');
+  f.advance(61_000);
+  await f.batch(MAX_MESSAGES_PER_BATCH, 45000, { ...opt, quick: true });
+  assert.ok(f.seen.size > first);
+});
+
+test('pacing: the newest mail still gets in when the import has used its share', async () => {
+  const ids = Array.from({ length: 300 }, (_, i) => 'old' + i);
+  const f = fixture({ pages: [{ ids }] });
+  const opt = { unitsPerMinute: SYNC_UNITS_PER_MINUTE, concurrency: 4 };
+  await f.batch(MAX_MESSAGES_PER_BATCH, 45000, opt);
+  f.d.listNewest = async () => ['LATEST'];
+  f.d.known = async xs => new Set(xs.filter(x => f.seen.has(x)));
+  await f.batch(MAX_MESSAGES_PER_BATCH, 22000, { ...opt, quick: true });
+  assert.equal(f.seen.has('LATEST'), true);
+});
+
+test('after a Gmail rate limit the retry is about a minute later, not many minutes', async () => {
+  const f = fixture({ pages: [{ ids: ['a'] }], behavior: {
+    importOne: async () => { throw Object.assign(new Error('User rate limit exceeded'), { code: 403 }); }
+  }});
+  const before = 1800000000000;
+  const r = await f.batch();
+  assert.equal(r.status, 'backoff');
+  assert.ok(f.state.notBefore - before <= 70_000, `retry in ${(f.state.notBefore - before) / 1000}s`);
+});
+

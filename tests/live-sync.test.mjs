@@ -6,6 +6,7 @@ import { register } from 'node:module';
 register('./helpers/loader.mjs', import.meta.url);
 process.env.ALLOWED_DOMAIN = 'gatpsolutions.com';
 delete process.env.AUTO_LOW_PRIORITY;
+process.env.GMAIL_SYNC_UNITS_PER_MINUTE = '1000000000'; // most tests: no pacing (one test below uses the real limit)
 
 const { runTick, quickSync } = await import('../lib/sync.ts');
 const { forgetMailPrefs } = await import('../lib/sync-store.ts');
@@ -21,7 +22,14 @@ function fakeGmail(email) {
   const msgs = new Map();         // id -> message
   const history = [];             // { historyId, id }
   let oldestHistory = 0;          // history before this is gone (404)
-  const stats = { gets: 0 };
+  const stats = { gets: 0, units: [], limited: 0, enforce: false };
+  // Gmail's real per-mailbox limit: 6,000 units in any minute.
+  const charge = (u) => {
+    const now = Date.now();
+    const used = stats.units.filter(([t]) => t > now - 60_000).reduce((a, [, x]) => a + x, 0);
+    if (stats.enforce && used + u > 6000) { stats.limited++; throw Object.assign(new Error('User rate limit exceeded'), { response: { status: 403, data: { error: { errors: [{ reason: 'userRateLimitExceeded' }] } } } }); }
+    stats.units.push([now, u]);
+  };
   const add = (o) => {
     const id = o.id;
     const headers = Object.entries({ From: o.from, To: o.to || email, Subject: o.subject || 'Hello', 'Message-ID': `<${id}@x>`, ...(o.headers || {}) })
@@ -32,9 +40,10 @@ function fakeGmail(email) {
   };
   const api = {
     users: {
-      getProfile: async () => ({ data: { historyId: String(hid) } }),
+      getProfile: async () => { charge(1); return { data: { historyId: String(hid) } }; },
       history: {
         list: async ({ startHistoryId, pageToken, maxResults = 100 }) => {
+          charge(2);
           if (Number(startHistoryId) < oldestHistory) throw Object.assign(new Error('Requested entity was not found.'), { response: { status: 404 } });
           const all = history.filter(h => h.historyId > Number(startHistoryId));
           const from = pageToken ? Number(pageToken) : 0;
@@ -45,6 +54,7 @@ function fakeGmail(email) {
       },
       messages: {
         list: async ({ q, pageToken, maxResults = 100 }) => {
+          charge(5);
           const after = Number(/after:(\d+)/.exec(q)?.[1] || 0) * 1000, before = Number(/before:(\d+)/.exec(q)?.[1] || 1e13) * 1000;
           const all = [...msgs.values()].filter(m => +m.internalDate >= after && +m.internalDate < before).sort((a, b) => b.internalDate - a.internalDate);
           const from = pageToken ? Number(pageToken) : 0;
@@ -52,7 +62,7 @@ function fakeGmail(email) {
           const next = from + maxResults < all.length ? String(from + maxResults) : undefined;
           return { data: { messages: page.map(m => ({ id: m.id })), nextPageToken: next } };
         },
-        get: async ({ id }) => { stats.gets++; const m = msgs.get(id); if (!m) throw Object.assign(new Error('nf'), { code: 404 }); return { data: m }; }
+        get: async ({ id }) => { charge(60); stats.gets++; const m = msgs.get(id); if (!m) throw Object.assign(new Error('nf'), { code: 404 }); return { data: m }; }
       }
     }
   };
@@ -107,6 +117,22 @@ test('a busy shared mailbox: first import finishes, a flood of new mail is all i
   assert.equal(r['accounting@gatpsolutions.com'].status, 'complete');
   assert.ok(w.T.messages.some(m => m.gmail_message_id === 'later1'));
   assert.equal(w.g.stats.gets, gets + 1, 'only the one new email is fetched');
+});
+
+test('busy mailbox mid-import: the newest email shows at the first quick check (Triage open)', async () => {
+  const w = world();
+  const now = Date.now();
+  for (let i = 0; i < 2000; i++) w.g.add({ id: 'old' + i, from: 'C <c@eldersberg.com>', at: now - (i + 1) * 600_000 });
+  await runTick();                                   // first import starts, far from finished
+  assert.equal(w.state().mode, 'initial');
+  for (let i = 0; i < 700; i++) w.g.add({ id: 'flood' + i, from: 'C <f@eldersberg.com>', at: Date.now() + i });
+  w.g.add({ id: 'LATEST', from: 'Ravi <ravi@eldersberg.com>', subject: 'Urgent: TDS payment', at: Date.now() + 10_000 });
+  w.mb().last_checked_at = null;
+  await quickSync({ seconds: 22 });
+  const latest = w.T.messages.find(m => m.gmail_message_id === 'LATEST');
+  assert.ok(latest, 'the newest email is in Triage straight away');
+  assert.equal(w.T.threads.find(t => t.id === latest.thread_id).folder, 'inbox');
+  assert.equal(new Set(w.T.messages.map(m => m.gmail_message_id)).size, w.T.messages.length, 'nothing twice');
 });
 
 test('accounting@ as it is saved today (old format, stuck) resumes and finishes', async () => {
@@ -202,3 +228,34 @@ test('Gmail push: token check and message parsing', () => {
   delete process.env.GMAIL_PUSH_TOKEN;
   assert.equal(tokenMatches('anything'), false, 'push is off without a token');
 });
+
+test("Gmail's real limit: a busy accounting@ never hits it, new mail stays live, the import finishes", async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  process.env.GMAIL_SYNC_UNITS_PER_MINUTE = '';          // the real default
+  try {
+    const w = world();
+    w.g.stats.enforce = true;
+    for (let i = 0; i < 600; i++) w.g.add({ id: 'old' + i, from: 'C <c' + (i % 9) + '@eldersberg.com>', at: clock - (i + 1) * 3_000_000 });
+    let latestSeenAfter = [];
+    // One hour: the 5-minute job, Triage open (a quick check every minute), new mail now and then.
+    for (let minute = 0; minute < 60; minute++) {
+      if (minute % 7 === 3) w.g.add({ id: 'new' + minute, from: 'Ravi <ravi@eldersberg.com>', at: clock });
+      w.mb().last_checked_at = null;
+      await quickSync({ seconds: 22 });
+      if (minute % 5 === 0) { w.unpause(); await runTick(); }
+      if (minute % 7 === 3) latestSeenAfter.push(w.T.messages.some(m => m.gmail_message_id === 'new' + minute));
+      clock += 60_000;
+    }
+    assert.equal(w.g.stats.limited, 0, 'Gmail never had to refuse a request');
+    assert.deepEqual(latestSeenAfter, latestSeenAfter.map(() => true), 'every new email showed in the same minute');
+    assert.equal(w.state().mode, 'history', 'the first import finished within the hour');
+    assert.equal(new Set(w.T.messages.map(m => m.gmail_message_id)).size, w.g.msgs.size, 'everything imported, once');
+    assert.equal(w.mb().last_error ?? null, null);
+  } finally {
+    Date.now = realNow;
+    process.env.GMAIL_SYNC_UNITS_PER_MINUTE = '1000000000';
+  }
+});
+

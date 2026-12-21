@@ -877,3 +877,5 @@ ol.how li b{color:var(--ink);font-size:15px}
 .livebar.bad{color:var(--rd);font-weight:600}
 .livebar.bad .dot{background:var(--rd);animation:none}
 .livebar a{color:inherit}
+.livebar-sub{color:var(--mu);opacity:.85}
+@media (max-width:700px){.livebar-sub{display:none}}

@@ -281,14 +281,15 @@ function Triage() {
   // Live mail: while Triage is open, ask Gmail for new mail now and every minute
   // (shared by the team: each mailbox is checked at most every 30 seconds).
   const [, tick] = useState(0);
+  const [checking, setChecking] = useState(false);
   useEffect(() => {
     let alive = true, running = false;
     const kick = async () => {
       if (running || document.visibilityState !== 'visible') return;
-      running = true;
-      try { await fetch('/api/sync/kick', { method: 'POST' }); if (alive) reloadMailboxes(); }
+      running = true; setChecking(true);
+      try { await fetch('/api/sync/kick', { method: 'POST' }); if (alive) await reloadMailboxes(); }
       catch { /* the 5-minute run is the safety net */ }
-      finally { running = false; }
+      finally { running = false; if (alive) setChecking(false); }
     };
     kick();
     const every = setInterval(kick, 60_000);
@@ -297,16 +298,30 @@ function Triage() {
     document.addEventListener('visibilitychange', onVis);
     return () => { alive = false; clearInterval(every); clearInterval(clock); document.removeEventListener('visibilitychange', onVis); };
   }, [reloadMailboxes]);
+  // One plain-language status line for all watched mailboxes, worst news first.
   const watched = mailboxes.filter((m: any) => m.sync_enabled !== false);
-  const seen = watched.map((m: any) => Date.parse(m.last_checked_at || m.last_synced_at || '') || 0);
-  const oldest = seen.length ? Math.min(...seen) : 0;
-  const importing = watched.find((m: any) => m.sync_note);
-  const ago = (ms: number) => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? 'just now' : m === 1 ? '1 min ago' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
-  const liveState = !watched.length ? null
-    : !oldest ? { cls: 'busy', text: 'Starting…' }
-    : Date.now() - oldest > 15 * 60_000 ? { cls: 'bad', text: `Not synced for ${ago(oldest).replace(' ago', '')}` }
-    : importing ? { cls: 'busy', text: `Live · ${importing.sync_note.split(' · ')[0].toLowerCase()} in the background` }
-    : { cls: '', text: `Live · checked ${ago(Math.max(...seen))}` };
+  const short = (m: any) => m.label || String(m.email).split('@')[0];
+  const lastOf = (m: any) => Date.parse(m.last_checked_at || m.last_synced_at || '') || 0;
+  const ago = (ms: number) => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? 'just now' : m === 1 ? '1 min ago' : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+  const liveState = (() => {
+    if (!watched.length || !mailboxesReady) return null;
+    // The database update for live status has not been run yet.
+    if (watched.some((m: any) => !('last_checked_at' in m)))
+      return { cls: 'bad', text: 'Live status needs the latest database update', href: '/settings', tip: 'An admin runs supabase/migrations/20261221100000_live_sync.sql in Supabase → SQL Editor (see SETUP.md). Mail keeps arriving meanwhile.' };
+    const stale = watched.filter((m: any) => lastOf(m) && Date.now() - lastOf(m) > 15 * 60_000);
+    const failing = watched.filter((m: any) => m.last_error && (!lastOf(m) || Date.now() - lastOf(m) > 10 * 60_000));
+    const problem = failing[0] || stale[0];
+    if (problem) return { cls: 'bad', text: lastOf(problem) ? `${short(problem)}: no new mail check for ${ago(lastOf(problem)).replace(' ago', '')}` : `${short(problem)} can't sync — open Settings`, href: '/settings', tip: problem.last_error || 'Open Settings to see this mailbox.' };
+    const fresh = watched.filter((m: any) => !lastOf(m));
+    if (fresh.length) return { cls: 'busy', text: checking ? `Connecting ${short(fresh[0])}…` : `Connecting ${short(fresh[0])} — first mail in a minute or two` };
+    const newest = Math.max(...watched.map(lastOf));
+    // The every-minute check runs quietly; only say so when the last check is not recent.
+    if (checking && Date.now() - newest > 2 * 60_000) return { cls: 'busy', text: 'Checking for new mail…' };
+    const importing = watched.find((m: any) => m.sync_note);
+    const n = importing && /([\d,]+) imported/.exec(importing.sync_note || '');
+    return { cls: '', text: `Up to date · checked ${ago(newest)}`, sub: importing ? `older mail still loading${n ? ` (${n[1]} so far)` : ''}` : '' };
+  })();
+  const liveTip = watched.map((m: any) => `${m.email}: ${m.last_error && !m.sync_note ? 'problem – ' + m.last_error : m.sync_note || (lastOf(m) ? 'checked ' + ago(lastOf(m)) : 'not checked yet')}`).join('\n');
 
   const firstLoad = (loading || !mailboxesReady) && !rows.length;
   return (
@@ -322,8 +337,10 @@ function Triage() {
           {people.filter((p: any) => p.id !== me?.id).map((p: any) => <option key={p.id} value={p.id}>Assigned to {p.full_name || p.email}</option>)}
         </select>
         {liveState && (
-          <span className={'livebar ' + liveState.cls} title={watched.map((m: any) => `${m.email}: ${m.sync_note || (m.last_checked_at || m.last_synced_at ? 'checked ' + ago(Date.parse(m.last_checked_at || m.last_synced_at)) : 'not yet')}`).join('\n')}>
-            <span className="dot" />{liveState.cls === 'bad' ? <a href="/settings">{liveState.text}</a> : liveState.text}
+          <span className={'livebar ' + liveState.cls} title={liveState.tip || liveTip} role="status" aria-live="polite">
+            <span className="dot" />
+            {liveState.href ? <a href={liveState.href}>{liveState.text}</a> : <span>{liveState.text}</span>}
+            {liveState.sub && <span className="livebar-sub">· {liveState.sub}</span>}
           </span>
         )}
         <span className="sp" />

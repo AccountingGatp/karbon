@@ -129,7 +129,7 @@ The **Sync now** button in Settings runs the same job on demand.
 
 1. Open `APP_URL` and click **Sign in with Google** using **your** company account. You become the admin.
 2. Go to **Settings → Connect a Gmail mailbox**. Google asks you to pick an account: choose the mailbox the team should share (for example `accounts@yourfirm.com` or Ma'am's mailbox) and allow access. The mailbox owner, or you as admin, needs to sign in as that mailbox.
-3. New mail starts showing within minutes. In the background, the last 30 days are imported (newest first, up to 600 emails per run). Settings shows the progress, for example *Importing recent mail · 4,820 imported so far*, then **OK · live**. Nothing is ever imported twice, and a busy mailbox keeps getting its new mail while the import runs. Connect more mailboxes the same way.
+3. The newest emails show within a minute. In the background, the last 30 days are imported, newest first. Google lets an app download about 100 emails a minute from a mailbox, so Kaarbon paces itself at about 75 a minute (faster while someone has Triage open), keeping the rest for the newest mail and your sending. A busy mailbox like accounting@ takes roughly an hour for 30 days. Settings shows the progress, for example *Importing recent mail · 4,820 imported so far*, then **OK · live**. Nothing is ever imported twice, and a busy mailbox keeps getting its new mail while the import runs. Connect more mailboxes the same way.
 4. Ask team members to open `APP_URL` and sign in with their own company Google accounts. They appear in **Settings → Team**, where you can set their role (admin, partner, manager or associate). Only admins and partners can connect mailboxes or change roles.
 5. Go to **Contacts → Add contact** and add your clients **with their email addresses**. New emails from those addresses are linked to the client automatically.
 
@@ -154,7 +154,7 @@ Kaarbon sorts every email into a client automatically, so one shared mailbox doe
 
 - **Triage checks Gmail itself** when someone opens it and every minute while it is open, so new mail shows within about a minute. The line next to the assignee filter says **Live · checked 1 minute ago**. If it turns red (*Not synced for …*), click it to see the problem in Settings.
 - **Settings → Mailboxes** shows **Last checked** for each mailbox (red after 15 minutes without a check) and the import progress.
-- **Older mail:** admins can pick **Import… → Last 3 months / Last year / Everything** for a mailbox. It runs in the background without slowing new mail, and **Stop** cancels it. Karbon shows a mailbox's whole history; this is how to get the same.
+- **Latest mail first:** every check (the 5-minute job, Triage's one-minute check and Gmail push) starts with the newest 100 emails in Gmail and brings in any that are missing, before anything else. So the newest email always shows, even while a big first import is still running.
 - **Settings → Mail** (admins), for everyone:
   - **Automatic mail:** *Show in Triage with an FYI tag* (like Karbon) or *Move to Low priority*. **Move automatic mail already in Low priority back to Triage** fixes older mail in one click.
   - **Mail sent straight from Gmail** (not from Kaarbon): *Show in Triage (read)* (like Karbon) or *Sent only*.
@@ -293,6 +293,7 @@ npm run dev                    # opens on http://localhost:3000
 | `redirect_uri_mismatch` from Google | The redirect URI in Google Cloud must match exactly: `APP_URL/api/gmail/callback` and `https://YOUR-PROJECT.supabase.co/auth/v1/callback` |
 | "Google did not grant offline access" | Open https://myaccount.google.com/permissions with that mailbox, remove Kaarbon, then connect again |
 | No new emails arriving | Settings shows **Last checked** and any error. Click **Sync now**. Check step 5 is set up |
+| Settings says *Gmail rate limit* | Google allows 6,000 units per mailbox per minute (a full email costs 60). Kaarbon stays under this by itself; this message only appears if something else (another app, or a big Gmail search) used the same mailbox heavily. It carries on after a minute. To go faster, ask Google for a higher per-user limit (Google Cloud → APIs & Services → Gmail API → Quotas) and then set `GMAIL_SYNC_UNITS_PER_MINUTE` |
 | A mailbox shows *Importing recent mail* for a long time | Normal for a very busy mailbox the first time; new mail still arrives meanwhile. The count goes up every few minutes. Gmail rate limits pause it briefly and it carries on by itself, so don't reconnect |
 | Triage line is red: *Not synced for …* | Open Settings: the mailbox row shows the error. Usually the background job (step 5) isn't running, or the mailbox needs connecting again |
 | Someone signed in before the domain was set | Delete them in Supabase → Authentication → Users and ask them to sign in again |

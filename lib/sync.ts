@@ -4,7 +4,7 @@ import { decodeEntities, looksAutomated } from './text';
 import { domainOf, mailboxDomains, PUBLIC_DOMAINS } from './domains';
 import { forwardedFromClient } from './forward';
 import { KAARBON_HEADER } from './send';
-import { errorStatus, getInitialDays, LIST_PAGE_SIZE, runMailboxBatch, type SyncResult } from './sync-engine';
+import { errorStatus, getInitialDays, LIST_PAGE_SIZE, NEWEST_COUNT, NEWEST_QUERY, runMailboxBatch, type SyncResult } from './sync-engine';
 import {
   acquireSyncLease, releaseSyncLease, acquireMailboxLease, releaseMailboxLease, loadSyncState, saveSyncState,
   readSetting, writeSetting, mailPrefs
@@ -197,6 +197,13 @@ export async function importMessage(gmail: any, mb: any, id: string) {
 
 // Sync one mailbox. The caller must hold that mailbox's lease (see withMailboxLease).
 // quick: only new mail (Triage opened, Gmail push), never the long imports.
+// Gmail quota units Kaarbon may use per mailbox per minute (Google's limit is 6,000).
+// Only raise it if Google has raised your project's per-user limit.
+function unitsPerMinute() {
+  const n = Number(process.env.GMAIL_SYNC_UNITS_PER_MINUTE);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
 async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean } = {}): Promise<SyncResult> {
   const db = supabaseAdmin();
   let gmail: any;
@@ -226,6 +233,10 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean } 
     list: async state => state.mode === 'initial' ? search(state.query!, state.pageToken) : history(state.baseHistoryId!, state.pageToken),
     listHistory: history,
     listQuery: search,
+    listNewest: async () => {
+      const r = await (await client()).users.messages.list({ userId: 'me', q: NEWEST_QUERY, maxResults: NEWEST_COUNT }, options);
+      return (r.data.messages || []).map((x: any) => x.id);
+    },
     known: async ids => {
       const { data, error } = await db.from('messages').select('gmail_message_id').in('gmail_message_id', ids);
       if (error) throw error;
@@ -238,7 +249,7 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean } 
       }).eq('id', mb.id);
       if (error) throw error;
     }
-  }, deadline, getInitialDays(process.env.INITIAL_SYNC_DAYS), { quick: !!opts.quick });
+  }, deadline, getInitialDays(process.env.INITIAL_SYNC_DAYS), { quick: !!opts.quick, unitsPerMinute: unitsPerMinute() });
 
   // What Settings shows: when Kaarbon last reached Gmail, and what it is busy with.
   const patch: any = {};
@@ -246,7 +257,7 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean } 
   // A waiting retry must not overwrite a previous useful error with a generic one.
   if (result.status === 'backoff' && result.message && !result.message.startsWith('Waiting')) patch.last_error = `Sync paused: ${result.message}`;
   else if (result.status === 'error') patch.last_error = result.message;
-  else if ((result.status === 'pending' || result.status === 'complete') && ((result.processed || 0) > 0 || result.message || result.status === 'complete')) patch.last_error = null;
+  else if (!result.retrying && (result.status === 'pending' || result.status === 'complete') && ((result.processed || 0) > 0 || result.message || result.status === 'complete')) patch.last_error = null;
   if (Object.keys(patch).length) {
     let { error } = await db.from('mailboxes').update(patch).eq('id', mb.id);
     if (error && missingColumn(error)) {   // before the 20261221100000 database update
