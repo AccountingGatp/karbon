@@ -22,31 +22,62 @@ export async function loadSyncState(db: DB, mailboxId: string): Promise<SyncStat
   const value = await readSetting(db, stateKey(mailboxId));
   if (!value) return null;
   const state: SyncState = JSON.parse(value);
-  if (state.version !== 1 || !Array.isArray(state.pending)) throw new Error('Unsupported mailbox synchronization state.');
+  // Version 1: saved before the live-sync update (still resumes). Version 2: current.
+  if (![1, 2].includes(state.version) || !Array.isArray(state.pending)) throw new Error('Unsupported mailbox synchronization state.');
   return state;
 }
 export function saveSyncState(db: DB, mailboxId: string, state: SyncState) {
   return writeSetting(db, stateKey(mailboxId), JSON.stringify(state));
 }
 
-// One global lease serializes cron and manual ticks, including scheduled sending.
-// The conditional update is an atomic compare-and-swap in Postgres. If a server
-// crashes, its lease expires after the function's maximum runtime.
-export async function acquireSyncLease(db: DB): Promise<string | null> {
+// A lease is an atomic compare-and-swap in Postgres on one app_settings row.
+// If a server crashes, its lease simply expires.
+export async function acquireLease(db: DB, key: string, ms: number): Promise<string | null> {
   const { error: seedError } = await db.from('app_settings')
-    .upsert({ key: LOCK_KEY, value: '{}' }, { onConflict: 'key', ignoreDuplicates: true });
+    .upsert({ key, value: '{}' }, { onConflict: 'key', ignoreDuplicates: true });
   if (seedError) throw seedError;
-  const old = await readSetting(db, LOCK_KEY);
+  const old = await readSetting(db, key);
   if (old === null) throw new Error('Missing synchronization lock.');
-  const current = JSON.parse(old);
+  const current = JSON.parse(old || '{}');
   if (Number(current.expiresAt || 0) > Date.now()) return null;
-  const value = JSON.stringify({ token: randomUUID(), expiresAt: Date.now() + LEASE_MS });
-  const { data, error } = await db.from('app_settings').update({ value }).eq('key', LOCK_KEY)
+  const value = JSON.stringify({ token: randomUUID(), expiresAt: Date.now() + ms });
+  const { data, error } = await db.from('app_settings').update({ value }).eq('key', key)
     .eq('value', old).select('key').maybeSingle();
   if (error) throw error;
   return data ? value : null;
 }
-export async function releaseSyncLease(db: DB, value: string) {
-  const { error } = await db.from('app_settings').update({ value: '{}' }).eq('key', LOCK_KEY).eq('value', value);
+export async function releaseLease(db: DB, key: string, value: string) {
+  const { error } = await db.from('app_settings').update({ value: '{}' }).eq('key', key).eq('value', value);
   if (error) throw error;
 }
+
+// One global lease serializes cron and manual ticks, including scheduled sending.
+export const acquireSyncLease = (db: DB) => acquireLease(db, LOCK_KEY, LEASE_MS);
+export const releaseSyncLease = (db: DB, value: string) => releaseLease(db, LOCK_KEY, value);
+
+// One lease per mailbox: the 5-minute run, a Triage check and a Gmail push never
+// work on the same mailbox at the same time (each would overwrite the other's progress).
+export const MAILBOX_LEASE_MS = 90_000;
+export const mailboxLockKey = (id: string) => `gmail_sync:lock:${id}`;
+export const acquireMailboxLease = (db: DB, id: string) => acquireLease(db, mailboxLockKey(id), MAILBOX_LEASE_MS);
+export const releaseMailboxLease = (db: DB, id: string, value: string) => releaseLease(db, mailboxLockKey(id), value);
+
+// Firm-wide mail choices (Settings → Mail). Defaults match Karbon.
+export type MailPrefs = { automated: 'triage' | 'low'; sentFromGmail: 'triage' | 'sent' };
+let prefsCache: { at: number; value: MailPrefs } | null = null;
+export function defaultPrefs(): MailPrefs {
+  const env = (process.env.AUTO_LOW_PRIORITY || '').toLowerCase();
+  return { automated: env === 'true' ? 'low' : 'triage', sentFromGmail: 'triage' };
+}
+export async function mailPrefs(db: DB, fresh = false): Promise<MailPrefs> {
+  if (!fresh && prefsCache && Date.now() - prefsCache.at < 60_000) return prefsCache.value;
+  const value = defaultPrefs();
+  try {
+    const [a, s] = await Promise.all([readSetting(db, 'mail:automated'), readSetting(db, 'mail:sent_from_gmail')]);
+    if (a === 'triage' || a === 'low') value.automated = a;
+    if (s === 'triage' || s === 'sent') value.sentFromGmail = s;
+  } catch { /* defaults */ }
+  prefsCache = { at: Date.now(), value };
+  return value;
+}
+export function forgetMailPrefs() { prefsCache = null; }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   runMailboxBatch, MAX_MESSAGES_PER_BATCH, MIN_RETRY_MS, retryDelay,
-  isQuotaError, initialQuery, getInitialDays, LIVE_PAGE_SIZE
+  isQuotaError, initialQuery, getInitialDays, olderJob, progressNote
 } from '../lib/sync-engine.ts';
 import { acquireSyncLease, releaseSyncLease } from '../lib/sync-store.ts';
 
@@ -29,7 +29,7 @@ function fixture({ mailbox = {}, pages = [], existing = [], behavior = {} } = {}
   return {
     d, seen, calls, completed, saved, advance: n => { now += n; },
     get state() { return persisted; }, get checkpoint() { return checkpoint; },
-    batch: (cap = MAX_MESSAGES_PER_BATCH, ms = 45000) => runMailboxBatch(mailbox, d, now + ms, 30, cap)
+    batch: (cap = MAX_MESSAGES_PER_BATCH, ms = 45000, extra = {}) => runMailboxBatch(mailbox, d, now + ms, 30, { maxMessages: cap, concurrency: 1, ...extra })
   };
 }
 
@@ -105,22 +105,25 @@ test('incremental history does not advance to the next cursor until every page i
   assert.ok(f.calls.filter(x => x[0] === 'list').every(x => x[2] === '50'));
 });
 
-test('expired history cursor reinitializes without advancing and covers old sync date', async () => {
+test('expired history cursor catches up with a search since the last good sync (no full re-import)', async () => {
   const previous = new Date(1790000000000).toISOString();
   const f = fixture({ mailbox: { history_id: '10', last_synced_at: previous }, behavior: {
-    list: async s => {
-      if (s.mode === 'history') throw Object.assign(new Error('not found'), { response: { status: 404 } });
-      return { ids: ['a'] };
-    }
+    list: async s => { throw Object.assign(new Error('not found'), { response: { status: 404 } }); }
   }});
-  assert.equal((await f.batch()).status, 'pending');
-  assert.equal(f.checkpoint, '10');
-  assert.equal(f.state.mode, 'initial');
-  f.advance(MIN_RETRY_MS + 1);
-  assert.equal((await f.batch()).status, 'complete');
-  const query = f.calls.find(x => x[0]==='list' && x[1]==='initial')[4];
-  assert.ok(query.includes('after:1789999940'));
+  f.d.listQuery = async (q, token) => { f.calls.push(['query', q, token]); return { ids: ['a', 'b'] }; };
+  const first = await f.batch();
+  assert.equal(first.status, 'complete', 'the catch-up finished in the same run');
+  assert.match(first.message, /missed mail was found/);
+  assert.equal(f.state.mode, 'history');
+  assert.equal(f.state.baseHistoryId, '1000', 'continues from Gmail\'s current cursor');
   assert.equal(f.checkpoint, '1000');
+  assert.match(f.calls.find(c => c[0] === 'query')[1], /after:1789996400 /, 'search starts an hour before the last good sync');
+  assert.deepEqual([...f.seen], ['a', 'b'], 'the missed mail is fetched in the same run');
+  assert.equal(f.state.gap, null);
+  f.advance(MIN_RETRY_MS + 1);
+  f.d.list = async () => ({ ids: [], historyId: '1001' });
+  assert.equal((await f.batch()).status, 'complete');
+  assert.deepEqual([...f.seen], ['a', 'b']);
 });
 
 test('expired page token restarts safely and never skips remaining pages', async () => {
@@ -220,44 +223,126 @@ test('expired lease recovers after a crashed invocation', async () => {
   assert.ok(await acquireSyncLease(db));
 });
 
-test('new mail is imported first while an initial backfill is still running', async () => {
-  const backlog = Array.from({length: 300}, (_, i) => 'old' + i);
-  const f = fixture({ pages: [{ ids: backlog.slice(0,100), nextPageToken: '1' }, { ids: backlog.slice(100,200), nextPageToken: '2' }, { ids: backlog.slice(200), nextPageToken: null }] });
-  let recent = [];
-  const afters = [];
-  f.d.listRecent = async after => { afters.push(after); return recent; };
-  await f.batch(10);                       // starts the backfill
-  const firstAfter = f.state.liveAfter;
-  assert.ok(firstAfter > 0);
-  recent = ['new2', 'new1'];               // newest first, as Gmail returns them
-  f.advance(MIN_RETRY_MS + 1);
+// ---- New engine: history-based live pass, faster imports, catch-up and older mail ----
+
+test('new mail is read from Gmail history during the first import, oldest first, without blocking the import', async () => {
+  const backlog = Array.from({ length: 30 }, (_, i) => 'old' + i);
+  const f = fixture({ pages: [{ ids: backlog.slice(0, 15), nextPageToken: '1' }, { ids: backlog.slice(15), nextPageToken: null }] });
+  const hist = [];
+  f.d.listHistory = async (start, token) => { hist.push(start); return start === '1000' ? { ids: ['new1', 'new2'], historyId: '1005' } : { ids: [], historyId: '1005' }; };
   await f.batch(10);
-  assert.ok(f.seen.has('new1') && f.seen.has('new2'), 'new mail imported during backfill');
   const order = f.calls.filter(c => c[0] === 'import').map(c => c[1]);
-  assert.ok(order.indexOf('new1') < order.indexOf('new2'), 'oldest of the new mail first');
-  assert.ok(f.state.liveAfter >= firstAfter, 'live window advances after a complete page');
-  assert.equal(f.checkpoint, null, 'history checkpoint waits for the whole backfill');
+  assert.deepEqual(order.slice(0, 2), ['new1', 'new2'], 'new mail first');
+  assert.equal(f.state.live.historyId, '1005', 'live cursor moves forward once its window is done');
+  assert.equal(f.checkpoint, null, 'history checkpoint waits for the whole first import');
+  f.advance(MIN_RETRY_MS + 1); await f.batch(100);
+  assert.equal(f.checkpoint, '1005', 'after the import, history continues from the live cursor');
+  assert.equal(f.state.mode, 'history');
+  assert.equal(backlog.every(id => f.seen.has(id)), true);
 });
 
-test('a full page of new mail keeps the live window so nothing is skipped', async () => {
-  const f = fixture({ pages: [{ ids: ['a'], nextPageToken: '1' }, { ids: ['b'], nextPageToken: null }] });
-  const flood = Array.from({length: LIVE_PAGE_SIZE}, (_, i) => 'n' + i);
-  f.d.listRecent = async () => flood;
-  await f.batch(5);
-  const after = f.state.liveAfter;
-  f.advance(MIN_RETRY_MS + 1);
-  await f.batch(5);
-  assert.equal(f.state.liveAfter, after);
+test('a flood of new mail never starves the first import, and nothing is skipped', async () => {
+  // The old engine re-checked the newest 100 every run and never got to the backlog.
+  const backlog = Array.from({ length: 50 }, (_, i) => 'old' + i);
+  const f = fixture({ pages: [{ ids: backlog, nextPageToken: null }] });
+  const flood = Array.from({ length: 700 }, (_, i) => 'n' + i);
+  f.d.listHistory = async (start, token) => {
+    const from = token ? Number(token) : 0;
+    const next = from + 500 < flood.length ? String(from + 500) : null;
+    return { ids: flood.slice(from, from + 500), nextPageToken: next, historyId: next ? undefined : '2000' };
+  };
+  f.d.known = async ids => new Set(ids.filter(id => f.seen.has(id)));
+  let runs = 0;
+  while (f.state?.mode !== 'history' && runs < 10) { await f.batch(300); f.advance(MIN_RETRY_MS + 1); runs++; }
+  assert.equal(f.state.mode, 'history', 'the first import finishes');
+  assert.equal(flood.every(id => f.seen.has(id)), true, 'every new email imported');
+  assert.equal(backlog.every(id => f.seen.has(id)), true, 'every old email imported');
+  const imports = f.calls.filter(c => c[0] === 'import').map(c => c[1]);
+  assert.equal(imports.length, new Set(imports).size, 'no email fetched twice');
 });
 
-test('a backfill saved before this update derives its live window from the query', async () => {
-  const f = fixture({ pages: [{ ids: ['a','b','c'], nextPageToken: '1' }, { ids: ['d'], nextPageToken: null }] });
-  await f.batch(1);
-  const s = f.state; delete s.liveAfter;
-  await f.d.save(s);
-  let asked = null;
-  f.d.listRecent = async after => { asked = after; return []; };
+test('a mailbox stuck in the old format resumes: its start time becomes the history cursor', async () => {
+  const f = fixture({ pages: [{ ids: ['a', 'b'], nextPageToken: null }] });
+  // What accounting@ has saved today (version 1, time-window live pass).
+  await f.d.save({ version: 1, mode: 'initial', baseHistoryId: null, targetHistoryId: '777', query: 'after:1 before:1799990000 -in:chats', pageToken: 'p9', pending: ['x1', 'x2'], lastPage: false, notBefore: 0, failures: 0, liveAfter: 1799990000000 });
+  f.d.list = async s => ({ ids: ['y1'], nextPageToken: null });
+  let asked;
+  f.d.listHistory = async start => { asked = start; return { ids: ['live1'], historyId: '800' }; };
+  await f.batch(100);
+  assert.equal(asked, '777', 'reads history from when the import started');
+  assert.equal(f.state.mode, 'history');
+  assert.equal(f.checkpoint, '800');
+  assert.deepEqual(['live1', 'x1', 'x2', 'y1'].every(id => f.seen.has(id)), true, 'its saved queue and the rest are imported');
+});
+
+test('history that expired during the first import is caught up by a search, then continues', async () => {
+  const f = fixture({ pages: [{ ids: ['a'], nextPageToken: null }] });
+  f.d.listHistory = async () => { throw Object.assign(new Error('gone'), { response: { status: 404 } }); };
+  f.d.listQuery = async (q) => ({ ids: ['missed1', 'missed2'] });
+  await f.batch(100);
+  assert.equal(f.state.mode, 'history');
+  assert.equal(f.state.gap, null, 'catch-up finished in the same run');
+  assert.ok(['a', 'missed1', 'missed2'].every(id => f.seen.has(id)));
+});
+
+test('already-saved emails are skipped without fetching them from Gmail', async () => {
+  const f = fixture({ existing: ['a', 'b'], pages: [{ ids: ['a', 'b', 'c'], nextPageToken: null }] });
+  f.d.known = async ids => new Set(ids.filter(id => ['a', 'b'].includes(id)));
+  await f.batch();
+  assert.deepEqual(f.calls.filter(c => c[0] === 'import').map(c => c[1]), ['c']);
+});
+
+test('imports run several at a time; a failure keeps that email and everything after it', async () => {
+  let active = 0, peak = 0, failOnce = true;
+  const f = fixture({ pages: [{ ids: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'], nextPageToken: null }], behavior: {
+    importOne: async id => { active++; peak = Math.max(peak, active); await new Promise(r => setTimeout(r, 5)); active--;
+      if (id === 'c' && failOnce) { failOnce = false; throw quotaError; } }
+  }});
+  const r = await f.batch(100, 45000, { concurrency: 4 });
+  assert.equal(peak, 4);
+  assert.equal(r.status, 'backoff');
+  assert.deepEqual(f.state.pending, ['c', 'e', 'f', 'g', 'h'], 'the failed one and the rest stay queued');
+  assert.equal(['a', 'b', 'd'].every(id => f.seen.has(id)), true);
   f.advance(MIN_RETRY_MS + 1);
-  await f.batch(1);
-  assert.ok(asked !== null && asked > 0);
+  assert.equal((await f.batch(100, 45000, { concurrency: 4 })).status, 'complete');
+  assert.equal(f.seen.size, 8);
+});
+
+test('a quick check only reads new mail, and is not held back by the normal pause', async () => {
+  const f = fixture({ mailbox: { history_id: '50' }, pages: [{ ids: ['n1'], historyId: '60' }] });
+  await f.batch();                               // normal run sets the pause
+  f.d.list = async () => ({ ids: ['n2'], historyId: '70' });
+  const q = await f.batch(100, 25000, { quick: true });
+  assert.equal(q.status, 'complete');
+  assert.equal(f.seen.has('n2'), true);
+  assert.equal(f.checkpoint, '70');
+});
+
+test('a quick check during the first import does not touch the long import', async () => {
+  const f = fixture({ pages: [{ ids: ['old1', 'old2'], nextPageToken: null }] });
+  f.d.listHistory = async () => ({ ids: ['new1'], historyId: '1001' });
+  await f.batch(100, 25000, { quick: true });
+  assert.equal(f.seen.has('new1'), true);
+  assert.equal(f.seen.has('old1'), false);
+  assert.equal(f.state.mode, 'initial');
+});
+
+test('older mail imports in the background after the mailbox is live, then stops', async () => {
+  const f = fixture({ mailbox: { history_id: '50' }, pages: [{ ids: [], historyId: '55' }] });
+  await f.d.save({ version: 2, mode: 'history', baseHistoryId: '50', targetHistoryId: null, query: null, pageToken: null, pending: [], lastPage: false, notBefore: 0, failures: 0,
+    older: olderJob(0, 1790000000000, 'everything'), imported: 0 });
+  const pages = { null: { ids: ['o1', 'o2'], nextPageToken: 't2' }, t2: { ids: ['o3'], nextPageToken: null } };
+  f.d.listQuery = async (q, token) => { assert.match(q, /after:0 before:1790000001/); return pages[token]; };
+  const r = await f.batch();
+  assert.equal(r.status, 'complete');
+  assert.equal(['o1', 'o2', 'o3'].every(id => f.seen.has(id)), true);
+  assert.equal(f.state.older, null);
+  assert.equal(f.checkpoint, '55');
+});
+
+test('plain-language progress for Settings', () => {
+  assert.equal(progressNote({ mode: 'initial', imported: 2340 }), 'Importing recent mail · 2,340 imported so far');
+  assert.equal(progressNote({ mode: 'history', gap: { query: 'x' } }), 'Catching up on missed mail');
+  assert.equal(progressNote({ mode: 'history', older: { query: 'x', label: 'last year' }, imported: 12 }), 'Importing older mail (last year) · 12 imported so far');
+  assert.equal(progressNote({ mode: 'history' }), null);
 });

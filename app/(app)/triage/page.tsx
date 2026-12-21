@@ -17,6 +17,7 @@ const FILTERS: Record<string, [string, (t: any, me: any) => boolean]> = {
   high: ['High priority', t => t.labels?.includes('High priority')],
   reply: ['Needs reply', t => t.labels?.includes('Needs reply')],
   fyi: ['FYI', t => t.labels?.includes('FYI')],
+  nofyi: ['Hide FYI', t => !t.labels?.includes('FYI')],
   att: ['Has attachments', t => t.has_attachments],
   pin: ['Bookmarked', t => t.pinned]
 };
@@ -46,7 +47,7 @@ function Triage() {
   const member = sp.get('member');
   const asParam = sp.get('as');
   const router = useRouter();
-  const { me, people, toast, refreshCounts, q, mailboxes, mailboxesReady: boxesReady, clientGroups, groupsReady } = useApp();
+  const { me, people, toast, refreshCounts, q, mailboxes, mailboxesReady: boxesReady, clientGroups, groupsReady, reloadMailboxes } = useApp();
   const asg = assigneeFilter(asParam, me?.id);
   const mailboxesReady = boxesReady && (!grp || groupsReady) && (asParam !== 'me' || !!me);
   const selectedGroup = useMemo(() => groupSelection(clientGroups, grp, member), [grp, member, clientGroups]);
@@ -277,6 +278,36 @@ function Triage() {
   const n = chk.length;
   const shownTotal = Math.max(total, rows.length);
   const noMailbox = mailboxesReady && !idsKey;
+  // Live mail: while Triage is open, ask Gmail for new mail now and every minute
+  // (shared by the team: each mailbox is checked at most every 30 seconds).
+  const [, tick] = useState(0);
+  useEffect(() => {
+    let alive = true, running = false;
+    const kick = async () => {
+      if (running || document.visibilityState !== 'visible') return;
+      running = true;
+      try { await fetch('/api/sync/kick', { method: 'POST' }); if (alive) reloadMailboxes(); }
+      catch { /* the 5-minute run is the safety net */ }
+      finally { running = false; }
+    };
+    kick();
+    const every = setInterval(kick, 60_000);
+    const clock = setInterval(() => tick(x => x + 1), 30_000);
+    const onVis = () => { if (document.visibilityState === 'visible') kick(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { alive = false; clearInterval(every); clearInterval(clock); document.removeEventListener('visibilitychange', onVis); };
+  }, [reloadMailboxes]);
+  const watched = mailboxes.filter((m: any) => m.sync_enabled !== false);
+  const seen = watched.map((m: any) => Date.parse(m.last_checked_at || m.last_synced_at || '') || 0);
+  const oldest = seen.length ? Math.min(...seen) : 0;
+  const importing = watched.find((m: any) => m.sync_note);
+  const ago = (ms: number) => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? 'just now' : m === 1 ? '1 min ago' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
+  const liveState = !watched.length ? null
+    : !oldest ? { cls: 'busy', text: 'Starting…' }
+    : Date.now() - oldest > 15 * 60_000 ? { cls: 'bad', text: `Not synced for ${ago(oldest).replace(' ago', '')}` }
+    : importing ? { cls: 'busy', text: `Live · ${importing.sync_note.split(' · ')[0].toLowerCase()} in the background` }
+    : { cls: '', text: `Live · checked ${ago(Math.max(...seen))}` };
+
   const firstLoad = (loading || !mailboxesReady) && !rows.length;
   return (
     <div className="tg">
@@ -290,6 +321,11 @@ function Triage() {
           <option value="none">Unassigned</option>
           {people.filter((p: any) => p.id !== me?.id).map((p: any) => <option key={p.id} value={p.id}>Assigned to {p.full_name || p.email}</option>)}
         </select>
+        {liveState && (
+          <span className={'livebar ' + liveState.cls} title={watched.map((m: any) => `${m.email}: ${m.sync_note || (m.last_checked_at || m.last_synced_at ? 'checked ' + ago(Date.parse(m.last_checked_at || m.last_synced_at)) : 'not yet')}`).join('\n')}>
+            <span className="dot" />{liveState.cls === 'bad' ? <a href="/settings">{liveState.text}</a> : liveState.text}
+          </span>
+        )}
         <span className="sp" />
         {scope.unsorted && <button className="sortnow" onClick={sortNow} disabled={sorting}>{sorting ? 'Sorting…' : 'Sort into clients'}</button>}
         <div className="seg">

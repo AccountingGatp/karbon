@@ -859,3 +859,21 @@ ol.how li b{color:var(--ink);font-size:15px}
 .rq-inpane-h button.lk.sm{flex:none;white-space:nowrap}
 .rq-inpane-h .st{flex:none}
 @media (max-width:760px){.rq-inpane-h{flex-wrap:wrap}}
+
+/* ---- Live sync status ---- */
+.mbx-table td.stale{color:var(--rd);font-weight:600}
+.mbx-table select{width:auto;min-height:34px;font-size:13.5px;padding:0 26px 0 10px}
+.sync-note{display:inline-flex;align-items:center;gap:8px;color:var(--ink)}
+.sync-note .dot,.livebar .dot{width:8px;height:8px;border-radius:50%;background:var(--ac);flex:none;animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.sync-note .dot,.livebar .dot{animation:none}}
+.mail-prefs{display:grid;gap:16px}
+.mail-prefs > div{display:grid;gap:8px;justify-items:start}
+.mail-prefs .seg button{min-height:36px;font-size:13.5px;padding:0 12px}
+.mail-prefs .lk.sm{font-size:13px;min-height:auto;padding:0}
+.livebar{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--mu);white-space:nowrap;margin-left:10px}
+.livebar .dot{background:var(--gn);animation:none}
+.livebar.busy .dot{background:var(--ac);animation:pulse 1.4s ease-in-out infinite}
+.livebar.bad{color:var(--rd);font-weight:600}
+.livebar.bad .dot{background:var(--rd);animation:none}
+.livebar a{color:inherit}

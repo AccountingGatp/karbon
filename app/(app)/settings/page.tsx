@@ -29,6 +29,8 @@ function Settings() {
   const [teamError, setTeamError] = useState('');
   const [rosterError, setRosterError] = useState('');
   const [clients, setClients] = useState<any[]>([]);
+  const [prefs, setPrefs] = useState<{ automated: string; sentFromGmail: string } | null>(null);
+  const [olderBusy, setOlderBusy] = useState('');
 
   const admin = me && ['admin', 'partner'].includes(me.role);
 
@@ -46,6 +48,36 @@ function Settings() {
   useEffect(() => { load(); const timer = setInterval(load, 30000); return () => clearInterval(timer); }, [load]);
 
   useEffect(() => { sb().from('clients').select('id,name').order('name').limit(5000).then(({ data }: any) => setClients(data || [])); }, []);
+  useEffect(() => { fetch('/api/settings/mail').then(r => (r.ok ? r.json() : null)).then(j => j && setPrefs(j)).catch(() => {}); }, []);
+
+  const savePrefs = async (patch: any, msg: string) => {
+    const r = await fetch('/api/settings/mail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return toast(j.error || 'Could not save.');
+    if (patch.action) return toast(j.moved ? `${j.moved} automatic emails moved back to Triage.` : 'Nothing to move.');
+    setPrefs(j); toast(msg);
+  };
+  const importOlder = async (m: any, range: string) => {
+    if (!range) return;
+    if (range !== 'cancel' && !confirm(`Import older mail for ${m.email} (${range === '3m' ? 'last 3 months' : range === '1y' ? 'last year' : 'everything'})? It runs in the background and Triage stays live while it works.`)) return;
+    setOlderBusy(m.id);
+    try {
+      const r = await fetch(`/api/mailboxes/${m.id}/older`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ range }) });
+      const j = await r.json().catch(() => ({}));
+      toast(j.message || j.error || (r.ok ? 'Done.' : 'Could not start.'));
+    } finally { setOlderBusy(''); load(); }
+  };
+  // What a mailbox is doing, in plain words.
+  const statusOf = (m: any) => {
+    if (m.sync_enabled === false) return <span className="mu">Off</span>;
+    if (m.last_error && !m.last_error.startsWith('Sync paused:')) return <span style={{ color: 'var(--rd)' }} title={m.last_error}>Error: {m.last_error}</span>;
+    if (m.last_error) return <span className="mu" title={m.last_error}>{m.last_error}</span>;
+    if (m.sync_note) return <span className="sync-note"><span className="dot" />{m.sync_note}</span>;
+    if (m.last_synced_at || m.history_id) return 'OK · live';
+    return <span className="mu">Starting the first import…</span>;
+  };
+  const lastSeen = (m: any) => m.last_checked_at || m.last_synced_at;
+  const stale = (m: any) => m.sync_enabled !== false && lastSeen(m) && Date.now() - Date.parse(lastSeen(m)) > 15 * 60_000;
 
   const saveMailbox = async (id: string, patch: any, msg: string) => {
     setMbs(ms => ms.map(m => (m.id === id ? { ...m, ...patch } : m)));
@@ -108,7 +140,7 @@ function Settings() {
         <h3>Mailboxes</h3>
         <p className="mu" style={{ marginTop: 0 }}>Switch off a mailbox to stop syncing it and hide its mail from Triage. To link a client&apos;s email IDs, open the client in <Link href="/contacts?t=orgs">Contacts</Link> and add them under Email IDs.</p>
         <div className="scroll"><table className="mbx-table">
-          <thead><tr><th>Mailbox</th><th>Show in Triage</th><th>Client</th><th>Last sync</th><th>Status</th></tr></thead>
+          <thead><tr><th>Mailbox</th><th>Show in Triage</th><th>Client</th><th>Last checked</th><th>Status</th>{admin && <th>Older mail</th>}</tr></thead>
           <tbody>{mbs.map(m => (
             <tr key={m.id} className={m.sync_enabled === false ? 'off' : ''}>
               <td><b>{m.email}</b>{m.label ? <span className="mu sm"> · {m.label}</span> : null}</td>
@@ -116,8 +148,18 @@ function Settings() {
                 <label className="switch"><input type="checkbox" checked={m.sync_enabled !== false} onChange={e => saveMailbox(m.id, { sync_enabled: e.target.checked }, e.target.checked ? `${m.email} is on` : `${m.email} is off and hidden from Triage`)} aria-label={`Show ${m.email} in Triage`} /><span /></label>
               ) : (m.sync_enabled === false ? 'Off' : 'On')}</td>
               <td>{m.client_id ? <Link href={`/contacts?c=${m.client_id}`}>{clientName(m.client_id)}</Link> : <span className="mu">Not linked</span>}</td>
-              <td>{m.last_synced_at ? rel(m.last_synced_at) : 'Never'}</td>
-              <td>{m.sync_enabled === false ? <span className="mu">Off</span> : m.last_error ? <span style={{ color: m.last_error.startsWith('Sync paused:') ? 'var(--mu)' : 'var(--rd)' }} title={m.last_error}>{m.last_error.startsWith('Sync paused:') ? m.last_error : 'Error: ' + m.last_error}</span> : m.last_synced_at ? 'OK' : <span className="mu">Initial import pending</span>}</td>
+              <td className={stale(m) ? 'stale' : ''} title={stale(m) ? 'No contact with Gmail for over 15 minutes. Check the 5-minute timer (SETUP.md, step 5).' : undefined}>{lastSeen(m) ? rel(lastSeen(m)) : 'Not yet'}</td>
+              <td>{statusOf(m)}</td>
+              {admin && <td>
+                {/Importing older/.test(m.sync_note || '')
+                  ? <button className="lk" disabled={olderBusy === m.id} onClick={() => importOlder(m, 'cancel')}>Stop</button>
+                  : <select value="" disabled={olderBusy === m.id || m.sync_enabled === false} onChange={e => importOlder(m, e.target.value)} aria-label={`Import older mail for ${m.email}`}>
+                      <option value="">Import…</option>
+                      <option value="3m">Last 3 months</option>
+                      <option value="1y">Last year</option>
+                      <option value="all">Everything</option>
+                    </select>}
+              </td>}
             </tr>
           ))}</tbody>
         </table></div>
@@ -126,6 +168,31 @@ function Settings() {
           {admin && <a href="/api/gmail/connect"><button className="pri">Connect a Gmail mailbox</button></a>}
           <button onClick={syncNow} disabled={busy}>{busy ? 'Syncing…' : 'Sync now'}</button>
         </div>
+      </div>
+
+      <div className="panel" style={{ marginBottom: 20 }}>
+        <h3>Mail</h3>
+        <p className="mu" style={{ marginTop: 0 }}>Choose what shows in Triage for everyone. New mail follows these choices.</p>
+        {!prefs ? <p className="mu">Loading…</p> : (
+          <div className="mail-prefs">
+            <div>
+              <b>Automatic mail</b> <span className="mu sm">(no-reply, alerts, newsletters, receipts)</span>
+              <div className="seg sm">
+                <button disabled={!admin} className={prefs.automated === 'triage' ? 'on' : ''} onClick={() => savePrefs({ automated: 'triage' }, 'Automatic mail now stays in Triage with an FYI tag.')}>Show in Triage with an FYI tag</button>
+                <button disabled={!admin} className={prefs.automated === 'low' ? 'on' : ''} onClick={() => savePrefs({ automated: 'low' }, 'Automatic mail now goes to Low priority.')}>Move to Low priority</button>
+              </div>
+              {admin && prefs.automated === 'triage' && <button className="lk sm" onClick={() => confirm('Move automatic mail that is in Low priority back to Triage?') && savePrefs({ action: 'fyi_to_triage' }, '')}>Move automatic mail already in Low priority back to Triage</button>}
+            </div>
+            <div>
+              <b>Mail sent straight from Gmail</b> <span className="mu sm">(not from Kaarbon)</span>
+              <div className="seg sm">
+                <button disabled={!admin} className={prefs.sentFromGmail === 'triage' ? 'on' : ''} onClick={() => savePrefs({ sentFromGmail: 'triage' }, 'Mail sent from Gmail now shows in Triage, marked as read.')}>Show in Triage (read)</button>
+                <button disabled={!admin} className={prefs.sentFromGmail === 'sent' ? 'on' : ''} onClick={() => savePrefs({ sentFromGmail: 'sent' }, 'Mail sent from Gmail now goes to Sent only.')}>Sent only</button>
+              </div>
+            </div>
+            {!admin && <p className="mu sm">Only admins can change these.</p>}
+          </div>
+        )}
       </div>
 
       <div className="panel">

@@ -23,6 +23,7 @@ class Q {
   maybeSingle() { this.one = 1; return this; }
   single() { this.one = 2; return this; }
   insert(row) { this.op = 'insert'; this.row = row; return this; }
+  upsert(row, o = {}) { this.op = 'upsert'; this.row = row; this.upsertOpts = o; return this; }
   update(p) { this.op = 'update'; this.patch = p; return this; }
   delete() { this.op = 'delete'; return this; }
   // "threads.mailbox_id" reads through the joined parent row
@@ -42,6 +43,15 @@ class Q {
     const T = this.T, rows = T[this.t] || (T[this.t] = []);
     const cols = new Set(globalThis.__columns?.[this.t] || []);
     const bad = o => Object.keys(o).find(k => cols.size && !cols.has(k));
+    if (this.op === 'upsert') {
+      const key = this.upsertOpts.onConflict || 'id';
+      for (const r of (Array.isArray(this.row) ? this.row : [this.row])) {
+        const hit = rows.find(x => x[key] === r[key]);
+        if (hit) { if (!this.upsertOpts.ignoreDuplicates) Object.assign(hit, r); }
+        else rows.push({ ...r });
+      }
+      return { data: null, error: null };
+    }
     if (this.op === 'insert') {
       const defaults = { messages: { status: 'sent', is_outbound: false, cc_emails: [], to_emails: [], attachments: [] }, threads: { labels: [], draft: '', unread: true, folder: 'inbox' },
         client_requests: { status: 'scheduled', reminder_mode: 'gentle', max_reminders: 5, reminders_sent: 0, failures: 0, stop_on_reply: true, cc_emails: [], created_at: new Date().toISOString() },
@@ -52,6 +62,7 @@ class Q {
         if (this.t === 'messages' && globalThis.__oldStatuses && r.status && !['sent', 'scheduled', 'failed'].includes(r.status)) return { data: null, error: { code: '23514', message: 'violates check constraint "messages_status_check"' } };
         const b = bad(r); if (b) return { data: null, error: { code: 'PGRST204', message: `Could not find the '${b}' column` } };
         if (this.t === 'messages' && r.gmail_message_id && rows.some(x => x.gmail_message_id === r.gmail_message_id)) return { data: null, error: { code: '23505', message: 'duplicate' } };
+        if (this.t === 'threads' && rows.some(x => x.mailbox_id === r.mailbox_id && x.gmail_thread_id === r.gmail_thread_id)) return { data: null, error: { code: '23505', message: 'duplicate thread' } };
       }
       rows.push(...list);
       return { data: this.one ? list[0] : list, error: null };

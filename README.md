@@ -41,7 +41,7 @@ node --test tests/gmail-sync.test.mjs  # Node.js 22.18+ or 24+
 
 ### Gmail sync reliability
 
-The initial import and incremental Gmail history are paginated and resumable. Each tick has a bounded message/time budget, a per-mailbox cooldown, and exponential backoff for throttling. A server-only compare-and-swap lease and mailbox checkpoints use the existing `app_settings` table; no schema migration is needed. Do not delete `gmail_sync:*` settings while imports are in progress.
+`lib/sync-engine.ts` runs separate jobs per mailbox: **live** (Gmail history since a cursor captured before the first import, so new mail never waits behind the backfill), **main** (the first import, newest first, then plain history), **gap** (a search when Gmail history has expired) and **older** (admin-requested history). Already-saved messages are skipped before fetching; imports run 6 at a time, 600 per run. Each mailbox has its own lease (`gmail_sync:lock:<id>`), so the 5-minute job, Triage's quick checks (`/api/sync/kick`) and Gmail push (`/api/gmail/push`) never collide. State older than this version resumes automatically. Tests: `tests/gmail-sync.test.mjs` (engine) and `tests/live-sync.test.mjs` (end to end against a fake Gmail). Do not delete `gmail_sync:*` settings while imports are in progress.
 
 ### Contact directory
 

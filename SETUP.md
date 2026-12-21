@@ -34,6 +34,7 @@ Throughout this guide, replace:
    - `supabase/migrations/20261217180000_reply_forward_assign.sql` (reply from any email ID, forwarded mail sorted to the real client, Assigned to me)
    - `supabase/migrations/20261218100000_scheduled_requests.sql` (new emails, send later, document requests with reminders, monthly requests)
    - `supabase/migrations/20261218120000_email_templates.sql` (saved templates the whole team can reuse)
+   - `supabase/migrations/20261221100000_live_sync.sql` (live mail: progress and "last checked" in Settings, Mail choices). It ends with `live_sync_done = true`.
 
    Every migration is safe to run again. **Already live?** Just run the newest file you haven't run yet.
 3. In a new query, run this with **your** domain:
@@ -91,7 +92,7 @@ Do this while signed in with your **Workspace admin** account.
    | `GOOGLE_CLIENT_SECRET` | from step 2 |
    | `ALLOWED_DOMAIN` | `yourfirm.com` |
    | `NEXT_PUBLIC_ALLOWED_DOMAIN` | `yourfirm.com` |
-   | `AUTO_LOW_PRIORITY` | `true` (newsletters, alerts and no-reply mail go to Low priority instead of Triage; `false` keeps them in Triage) |
+   | `AUTO_LOW_PRIORITY` | optional, only a first default. Once the app runs, choose this in **Settings → Mail** instead |
    | `ALLOWED_MAILBOX_DOMAINS` | optional: other domains whose mailboxes may be connected, comma separated (see below) |
    | `APP_URL` | your Vercel address, no trailing slash |
    | `CRON_SECRET` | a long random string (40+ characters) |
@@ -128,7 +129,7 @@ The **Sync now** button in Settings runs the same job on demand.
 
 1. Open `APP_URL` and click **Sign in with Google** using **your** company account. You become the admin.
 2. Go to **Settings → Connect a Gmail mailbox**. Google asks you to pick an account: choose the mailbox the team should share (for example `accounts@yourfirm.com` or Ma'am's mailbox) and allow access. The mailbox owner, or you as admin, needs to sign in as that mailbox.
-3. The last 30 days of mail are queued for import into **Triage**. Each sync processes at most 40 messages per mailbox, resuming on future ticks. Rate limits trigger automatic retries rather than restarting the import. Large mailboxes may take several ticks to finish. Connect more mailboxes the same way.
+3. New mail starts showing within minutes. In the background, the last 30 days are imported (newest first, up to 600 emails per run). Settings shows the progress, for example *Importing recent mail · 4,820 imported so far*, then **OK · live**. Nothing is ever imported twice, and a busy mailbox keeps getting its new mail while the import runs. Connect more mailboxes the same way.
 4. Ask team members to open `APP_URL` and sign in with their own company Google accounts. They appear in **Settings → Team**, where you can set their role (admin, partner, manager or associate). Only admins and partners can connect mailboxes or change roles.
 5. Go to **Contacts → Add contact** and add your clients **with their email addresses**. New emails from those addresses are linked to the client automatically.
 
@@ -141,13 +142,36 @@ Kaarbon sorts every email into a client automatically, so one shared mailbox doe
 - **Find client or group:** with more than a few clients, a search box appears above the list, and the list scrolls on its own so the sidebar stays tidy.
 - **How an email is matched to a client:** the sender is one of the client's people in Contacts, or the sender uses the client's own email address, or the sender's domain is one of the client's **email domains** (for example `eldersberg.com`). Free providers like gmail.com are never used as domains; add the person instead.
 - **Unsorted:** mail that matches no client waits here, so nothing is lost. Open an email, choose a client under **Client** in the right panel, then pick **Just this email**, **This and all future emails from this sender**, or **Everything from @domain**. Matching unsorted mail is sorted at the same time. **Sort into clients** at the top of Unsorted re-checks everything after you add domains or people in Contacts.
-- **Less noise:** newsletters, alerts and no-reply mail go to **Low priority** with an FYI label instead of Triage (`AUTO_LOW_PRIORITY`). For mail that is already in Triage, filter by **FYI**, select all and choose **Low priority**.
+- **Automatic mail (like Karbon):** newsletters, alerts, receipts and no-reply mail stay in Triage with an **FYI** tag. To hide them, use the **Hide FYI** filter in Triage, or in **Settings → Mail** choose **Move to Low priority**.
 
 **Contacts → open a client → Email sorting:**
 - **Email domains:** add domains such as `eldersberg.com`. Existing unsorted mail from them is sorted straight away.
 - **Email IDs:** link the client's own mailboxes (for example AP, AR, Payroll). They show under the client in the sidebar with their own counts.
 
 **Settings → Mailboxes:** use **Show in Triage** to switch a mailbox off. It then stops syncing and its mail is hidden.
+
+### Live mail (like Karbon)
+
+- **Triage checks Gmail itself** when someone opens it and every minute while it is open, so new mail shows within about a minute. The line next to the assignee filter says **Live · checked 1 minute ago**. If it turns red (*Not synced for …*), click it to see the problem in Settings.
+- **Settings → Mailboxes** shows **Last checked** for each mailbox (red after 15 minutes without a check) and the import progress.
+- **Older mail:** admins can pick **Import… → Last 3 months / Last year / Everything** for a mailbox. It runs in the background without slowing new mail, and **Stop** cancels it. Karbon shows a mailbox's whole history; this is how to get the same.
+- **Settings → Mail** (admins), for everyone:
+  - **Automatic mail:** *Show in Triage with an FYI tag* (like Karbon) or *Move to Low priority*. **Move automatic mail already in Low priority back to Triage** fixes older mail in one click.
+  - **Mail sent straight from Gmail** (not from Kaarbon): *Show in Triage (read)* (like Karbon) or *Sent only*.
+- **Instant mail (optional):** for mail to appear within seconds even when nobody has Triage open, set up Gmail push (below).
+
+### Optional: instant mail with Gmail push
+
+Gmail can tell the app the moment mail arrives. This uses Google Cloud Pub/Sub, which costs nothing at this volume.
+
+1. Google Cloud (same project as step 2) → **APIs & Services → Enable APIs** → enable **Cloud Pub/Sub API**.
+2. **Pub/Sub → Topics → Create topic**, name it `kaarbon-gmail`. Copy its full name (`projects/YOUR-PROJECT/topics/kaarbon-gmail`).
+3. Open the topic → **Permissions → Add principal**: `gmail-api-push@system.gserviceaccount.com`, role **Pub/Sub Publisher**.
+4. Make up a long random string (40+ characters) for the push token.
+5. **Pub/Sub → Subscriptions → Create subscription** on that topic: delivery type **Push**, endpoint `https://APP_URL_HERE/api/gmail/push?token=YOUR_PUSH_TOKEN`, acknowledgement deadline **60 seconds**.
+6. In Vercel, add `GMAIL_PUBSUB_TOPIC` (the full topic name) and `GMAIL_PUSH_TOKEN` (your string), then redeploy.
+
+Within an hour the background job asks Gmail to watch every connected mailbox and renews that daily. To turn it off, remove the two variables. Everything else keeps working without push.
 
 ### Replying from another email ID (for example nikhar@ instead of accounting@)
 
@@ -268,8 +292,9 @@ npm run dev                    # opens on http://localhost:3000
 | "This Google account is not part of the firm" | The email is not on `allowed_domain`, or step 1.3 was skipped. Check `select * from app_settings;` |
 | `redirect_uri_mismatch` from Google | The redirect URI in Google Cloud must match exactly: `APP_URL/api/gmail/callback` and `https://YOUR-PROJECT.supabase.co/auth/v1/callback` |
 | "Google did not grant offline access" | Open https://myaccount.google.com/permissions with that mailbox, remove Kaarbon, then connect again |
-| No new emails arriving | Settings shows the last sync time and any error. Click **Sync now**. Check step 5 is set up |
-| Sync pauses on a large mailbox | Wait for the next automatic tick. Gmail rate-limit retries and unfinished pages are persisted, so no reconnection is needed. Check Settings for the current status |
+| No new emails arriving | Settings shows **Last checked** and any error. Click **Sync now**. Check step 5 is set up |
+| A mailbox shows *Importing recent mail* for a long time | Normal for a very busy mailbox the first time; new mail still arrives meanwhile. The count goes up every few minutes. Gmail rate limits pause it briefly and it carries on by itself, so don't reconnect |
+| Triage line is red: *Not synced for …* | Open Settings: the mailbox row shows the error. Usually the background job (step 5) isn't running, or the mailbox needs connecting again |
 | Someone signed in before the domain was set | Delete them in Supabase → Authentication → Users and ask them to sign in again |
 
 ## Security notes

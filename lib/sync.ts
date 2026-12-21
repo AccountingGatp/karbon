@@ -4,8 +4,11 @@ import { decodeEntities, looksAutomated } from './text';
 import { domainOf, mailboxDomains, PUBLIC_DOMAINS } from './domains';
 import { forwardedFromClient } from './forward';
 import { KAARBON_HEADER } from './send';
-import { errorStatus, getInitialDays, LIVE_PAGE_SIZE, runMailboxBatch, type SyncResult } from './sync-engine';
-import { acquireSyncLease, releaseSyncLease, loadSyncState, saveSyncState, readSetting, writeSetting } from './sync-store';
+import { errorStatus, getInitialDays, LIST_PAGE_SIZE, runMailboxBatch, type SyncResult } from './sync-engine';
+import {
+  acquireSyncLease, releaseSyncLease, acquireMailboxLease, releaseMailboxLease, loadSyncState, saveSyncState,
+  readSetting, writeSetting, mailPrefs
+} from './sync-store';
 
 type DB = ReturnType<typeof supabaseAdmin>;
 
@@ -30,8 +33,6 @@ export async function matchClient(db: DB, email?: string) {
 // Before the 20261217180000 migration the new columns do not exist yet: keep syncing without them.
 export const missingColumn = (e: any) => e && (e.code === '42703' || e.code === 'PGRST204' || /column .* does not exist|Could not find the '.*' column/i.test(e.message || ''));
 
-// Newsletters, alerts and no-reply mail skip Triage (set AUTO_LOW_PRIORITY=false to keep them in Triage).
-const autoLow = () => (process.env.AUTO_LOW_PRIORITY || 'true').toLowerCase() !== 'false';
 
 // Recompute the summary fields on a thread from its messages.
 export async function refreshThread(db: DB, id: string, opts: { inbound?: boolean; strict?: boolean } = {}) {
@@ -130,9 +131,14 @@ export async function importMessage(gmail: any, mb: any, id: string) {
   if (!th && rfcId && await alreadyShown(db, mb, rfcId)) return false;
   if (!th) {
     const client_id = await matchClient(db, outbound ? to[0] : who);
+    // Settings → Mail: automatic mail in Triage (FYI tag) or Low priority; mail the team
+    // sent straight from Gmail in Triage (already read, like Karbon) or only in Sent.
+    const prefs = await mailPrefs(db);
+    const folder = outbound ? (prefs.sentFromGmail === 'triage' ? 'inbox' : 'cleared')
+      : automated && prefs.automated === 'low' ? 'low' : 'inbox';
     const ins = await db.from('threads').insert({
       mailbox_id: mb.id, gmail_thread_id: m.threadId, subject, client_id,
-      folder: outbound ? 'cleared' : automated && autoLow() ? 'low' : 'inbox', unread: !outbound, last_message_at: sentAt,
+      folder, unread: !outbound, last_message_at: sentAt,
       labels: automated ? ['FYI'] : []
     }).select().single();
     if (ins.error && ins.error.code !== '23505') throw ins.error;
@@ -189,8 +195,9 @@ export async function importMessage(gmail: any, mb: any, id: string) {
   return true;
 }
 
-// Called only by runTick while it holds the global database lease.
-async function syncMailbox(mb: any, deadline: number): Promise<SyncResult> {
+// Sync one mailbox. The caller must hold that mailbox's lease (see withMailboxLease).
+// quick: only new mail (Triage opened, Gmail push), never the long imports.
+async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean } = {}): Promise<SyncResult> {
   const db = supabaseAdmin();
   let gmail: any;
   async function client() {
@@ -198,33 +205,31 @@ async function syncMailbox(mb: any, deadline: number): Promise<SyncResult> {
     return gmail;
   }
   const options = { timeout: 8000, retry: false };
+  const history = async (startHistoryId: string, pageToken: string | null) => {
+    const r = await (await client()).users.history.list({
+      userId: 'me', startHistoryId, historyTypes: ['messageAdded'], maxResults: 500, pageToken: pageToken || undefined
+    }, options);
+    return {
+      ids: (r.data.history || []).flatMap((h: any) => (h.messagesAdded || []).map((a: any) => a.message?.id)),
+      nextPageToken: r.data.nextPageToken, historyId: r.data.historyId
+    };
+  };
+  const search = async (q: string, pageToken: string | null) => {
+    const r = await (await client()).users.messages.list({ userId: 'me', q, maxResults: LIST_PAGE_SIZE, pageToken: pageToken || undefined }, options);
+    return { ids: (r.data.messages || []).map((x: any) => x.id), nextPageToken: r.data.nextPageToken };
+  };
   const result = await runMailboxBatch(mb, {
     now: Date.now,
     load: () => loadSyncState(db, mb.id),
     save: state => saveSyncState(db, mb.id, state),
     profile: async () => (await (await client()).users.getProfile({ userId: 'me' }, options)).data.historyId,
-    list: async state => {
-      const g = await client();
-      if (state.mode === 'initial') {
-        const r = await g.users.messages.list({
-          userId: 'me', q: state.query, maxResults: 100, pageToken: state.pageToken || undefined
-        }, options);
-        return { ids: (r.data.messages || []).map((x: any) => x.id).reverse(), nextPageToken: r.data.nextPageToken };
-      }
-      const r = await g.users.history.list({
-        userId: 'me', startHistoryId: state.baseHistoryId, historyTypes: ['messageAdded'],
-        maxResults: 100, pageToken: state.pageToken || undefined
-      }, options);
-      return {
-        ids: (r.data.history || []).flatMap((h: any) => (h.messagesAdded || []).map((a: any) => a.message?.id)),
-        nextPageToken: r.data.nextPageToken, historyId: r.data.historyId
-      };
-    },
-    listRecent: async afterSeconds => {
-      const r = await (await client()).users.messages.list({
-        userId: 'me', q: `after:${afterSeconds} -in:chats -in:spam -in:trash`, maxResults: LIVE_PAGE_SIZE
-      }, options);
-      return (r.data.messages || []).map((x: any) => x.id);
+    list: async state => state.mode === 'initial' ? search(state.query!, state.pageToken) : history(state.baseHistoryId!, state.pageToken),
+    listHistory: history,
+    listQuery: search,
+    known: async ids => {
+      const { data, error } = await db.from('messages').select('gmail_message_id').in('gmail_message_id', ids);
+      if (error) throw error;
+      return new Set((data || []).map((x: any) => x.gmail_message_id));
     },
     importOne: async id => importMessage(await client(), mb, id),
     complete: async historyId => {
@@ -233,22 +238,61 @@ async function syncMailbox(mb: any, deadline: number): Promise<SyncResult> {
       }).eq('id', mb.id);
       if (error) throw error;
     }
-  }, deadline, getInitialDays(process.env.INITIAL_SYNC_DAYS));
+  }, deadline, getInitialDays(process.env.INITIAL_SYNC_DAYS), { quick: !!opts.quick });
 
+  // What Settings shows: when Kaarbon last reached Gmail, and what it is busy with.
+  const patch: any = {};
+  if (result.status === 'complete' || result.status === 'pending') Object.assign(patch, { last_checked_at: new Date().toISOString(), sync_note: result.note || null });
   // A waiting retry must not overwrite a previous useful error with a generic one.
-  if (result.status === 'backoff' && result.message && !result.message.startsWith('Waiting')) {
-    const { error } = await db.from('mailboxes').update({
-      last_error: `Sync paused: ${result.message}`
-    }).eq('id', mb.id);
-    if (error) throw error;
-  } else if (result.status === 'error') {
-    const { error } = await db.from('mailboxes').update({ last_error: result.message }).eq('id', mb.id);
-    if (error) throw error;
-  } else if (result.status === 'pending' && ((result.processed || 0) > 0 || result.message)) {
-    const { error } = await db.from('mailboxes').update({ last_error: null }).eq('id', mb.id);
+  if (result.status === 'backoff' && result.message && !result.message.startsWith('Waiting')) patch.last_error = `Sync paused: ${result.message}`;
+  else if (result.status === 'error') patch.last_error = result.message;
+  else if ((result.status === 'pending' || result.status === 'complete') && ((result.processed || 0) > 0 || result.message || result.status === 'complete')) patch.last_error = null;
+  if (Object.keys(patch).length) {
+    let { error } = await db.from('mailboxes').update(patch).eq('id', mb.id);
+    if (error && missingColumn(error)) {   // before the 20261221100000 database update
+      delete patch.last_checked_at; delete patch.sync_note;
+      ({ error } = Object.keys(patch).length ? await db.from('mailboxes').update(patch).eq('id', mb.id) : { error: null });
+    }
     if (error) throw error;
   }
   return result;
+}
+
+// Run work on one mailbox only if no other run holds it.
+export async function withMailboxLease<T>(mailboxId: string, work: () => Promise<T>): Promise<T | null> {
+  const db = supabaseAdmin();
+  const lease = await acquireMailboxLease(db, mailboxId);
+  if (!lease) return null;
+  try { return await work(); }
+  finally {
+    try { await releaseMailboxLease(db, mailboxId, lease); }
+    catch (e: any) { console.error('Could not release mailbox lease (it will expire)', e?.message); }
+  }
+}
+
+// Check for new mail right now (Triage opened, Gmail push). At most once every
+// `minGapMs` per mailbox for the whole team, never overlapping another run.
+export async function quickSync(o: { mailboxIds?: string[]; emails?: string[]; seconds?: number; minGapMs?: number } = {}) {
+  const db = supabaseAdmin();
+  const started = Date.now();
+  const deadline = started + (o.seconds || 22) * 1000;
+  const { data: mbs, error } = await db.from('mailboxes').select('*').order('position', { ascending: true });
+  if (error) throw error;
+  const minGap = o.minGapMs ?? 30_000;
+  const wanted = (mbs || []).filter((m: any) => m.sync_enabled !== false
+    && (!o.mailboxIds || o.mailboxIds.includes(m.id))
+    && (!o.emails || o.emails.includes(String(m.email).toLowerCase())));
+  const out: Record<string, any> = {};
+  for (const mb of wanted) {
+    if (Date.now() + 12_000 >= deadline) break;
+    const last = Date.parse(mb.last_checked_at || '') || 0;
+    if (Date.now() - last < minGap) { out[mb.email] = 'fresh'; continue; }
+    try {
+      const r = await withMailboxLease(mb.id, () => syncMailbox(mb, deadline, { quick: true }));
+      out[mb.email] = r ? { status: r.status, imported: r.imported } : 'busy';
+    } catch (e: any) { out[mb.email] = { status: 'error', message: String(e?.message || e).slice(0, 200) }; }
+  }
+  return out;
 }
 
 // Every entry point uses this leased, bounded tick. The lease also prevents two
@@ -286,7 +330,8 @@ export async function runTick() {
     for (const mb of ordered) {
       if (Date.now() + 10_000 >= deadline) break;
       try {
-        const result = await syncMailbox(mb, deadline);
+        const result = await withMailboxLease(mb.id, () => syncMailbox(mb, deadline));
+        if (!result) { out.mailboxes[mb.email] = { status: 'busy', imported: 0 }; continue; }
         out.synced[mb.email] = result.imported;
         out.mailboxes[mb.email] = result;
       } catch (e: any) {
@@ -297,6 +342,8 @@ export async function runTick() {
       await writeSetting(db, 'gmail_sync:mailbox_cursor', mb.id);
     }
     out.remaining = Math.max(0, all.length - Object.keys(out.mailboxes).length);
+    // Gmail push (optional): keep each mailbox's watch alive. Never blocks syncing.
+    try { out.push = await (await import('./gmail-push')).renewWatches(db); } catch (e: any) { console.error('gmail push renewal failed', e?.message); }
     return out;
   } finally {
     try { await releaseSyncLease(db, lease); }
