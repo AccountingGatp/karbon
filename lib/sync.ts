@@ -4,6 +4,7 @@ import { decodeEntities, looksAutomated } from './text';
 import { domainOf, mailboxDomains, PUBLIC_DOMAINS } from './domains';
 import { forwardedFromClient } from './forward';
 import { KAARBON_HEADER } from './send';
+import { realFiles } from './attachments';
 import { ALERT_HEADER } from './sync-alerts';
 import { errorStatus, getInitialDays, LIST_PAGE_SIZE, NEWEST_COUNT, NEWEST_QUERY, runMailboxBatch, type SyncResult } from './sync-engine';
 import {
@@ -50,7 +51,7 @@ export async function refreshThread(db: DB, id: string, opts: { inbound?: boolea
     last_message_at: last.sent_at,
     snippet: (last.snippet || last.body_text || '').replace(/\s+/g, ' ').slice(0, 200),
     message_count: sent.length,
-    has_attachments: ms.some(x => (x.attachments || []).length),
+    has_attachments: ms.some(x => realFiles(x.attachments).length),
     has_outbound: ms.some(x => x.is_outbound && x.status === 'sent'),
     participants: Array.from(new Set(ms.map((x: any) => (x.is_outbound ? 'Me'
       : x.fwd_from_email ? `${x.fwd_from_name || x.fwd_from_email} via ${String(x.from_name || x.from_email).split(' ')[0]}`
@@ -223,7 +224,7 @@ export async function importMessage(gmail: any, mb: any, id: string, o: ImportOp
     try {
       const ob = await import('./outbox');
       const n = await ob.clientReplied(db, th.id, from.email, sentAt);
-      if (!n && body.att?.length) await ob.clientSentElsewhere(db, th.id, th.client_id, from.email, subject);
+      if (!n && realFiles(body.att).length) await ob.clientSentElsewhere(db, th.id, th.client_id, from.email, subject);
     }
     catch (e: any) { console.error('request reply check failed', e?.message); }
   }

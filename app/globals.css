@@ -954,3 +954,16 @@ ol.how li b{color:var(--ink);font-size:15px}
 .sb-names small{font-size:12.5px;font-weight:500;letter-spacing:0;color:var(--mu)}
 @media(min-width:761px){.shell.col .sb-brand .sb-names{display:none}}
 @media(min-width:761px){.shell:not(.col){grid-template-columns:272px minmax(0,1fr)}}
+
+/* ---- Emails shown as designed ---- */
+.embody{background:#fff;border-radius:0 0 10px 10px;overflow:hidden}
+.emframe{display:block;width:100%;border:0;background:#fff;color-scheme:light}
+.emquote{display:inline-flex;align-items:center;gap:8px;margin:0 0 14px 18px;min-height:28px;padding:0 10px;border:0;border-radius:99px;background:#eef2f7;color:#475569;font-size:12.5px;font-weight:500}
+.emquote:hover{background:#e2e8f0}
+.emquote span{letter-spacing:1px;font-size:10px}
+.mbd a{overflow-wrap:anywhere}
+.atts{padding-top:10px;border-top:1px solid var(--ln)}
+.atts .chip{padding:6px 10px;gap:7px;border-radius:8px;max-width:100%;color:var(--ink)}
+.atts .chip:hover{border-color:var(--ac);color:var(--ac)}
+.atts .attn{overflow:hidden;text-overflow:ellipsis;max-width:260px}
+.atts small{color:var(--mu);font-size:12px}

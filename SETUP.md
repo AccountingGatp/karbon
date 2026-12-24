@@ -165,6 +165,10 @@ Kaarbon sorts every email into a client automatically, so one shared mailbox doe
   - **Mail sent straight from Gmail** (not from Kaarbon): *Show in Triage (read)* (like Karbon) or *Sent only*.
 - **Instant mail (optional):** for mail to appear within seconds even when nobody has Triage open, set up Gmail push (below).
 
+### How emails look
+
+Emails open as the sender designed them: logos, images, tables, buttons and links. **Plain text** at the top of an email shows only its text. Earlier emails repeated at the end of a reply are folded behind **Show earlier emails**. Links open in a new tab. Scripts, forms and invisible one-pixel tracking images are removed, but other images load from the sender's server, as in most mail apps. Web pages and other unusual attachments are downloaded instead of opened, for safety.
+
 ### Optional: instant mail with Gmail push
 
 Gmail can tell the app the moment mail arrives. This uses Google Cloud Pub/Sub, which costs nothing at this volume.

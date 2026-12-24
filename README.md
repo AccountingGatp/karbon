@@ -82,3 +82,7 @@ New email, send later, document requests (migration `20261218100000_scheduled_re
 - Tests: `tests/requests.test.mjs` (timing and wording), `tests/outbox.test.mjs` (end to end, with an in-memory database and fake Gmail).
 
 Ease of use (migration `20261218120000_email_templates.sql`): step-by-step `Compose` (who, what, when, message) with a plain-language reminder summary and the settings behind **Change**, click-to-insert placeholders, quick due dates, saved team templates (`email_templates`), `ReceivedBox` under the client's reply in `ThreadPane` (tick what arrived, keep reminding for the rest), a compact request header while a reply waits, the Requests **Templates** tab and tips, and the `/help` page.
+
+### Showing emails
+
+`components/EmailBody.tsx` shows `messages.body_html` in a frame without scripts, after `lib/email-html.ts` has removed everything active. Images inside an email (`cid:`) come from `/api/attachments?m=&cid=`; for emails imported before `attachments[].cid` was saved, a `POST` to the same route looks them up in Gmail once. `inline: true` marks images the HTML shows, so they are not listed as files (`lib/attachments.ts`). No migration is needed.

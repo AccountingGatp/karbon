@@ -1,4 +1,5 @@
 import { google } from 'googleapis';
+import { cleanCid, usedCids } from './email-html';
 import { supabaseAdmin } from './supabase/server';
 
 // gmail.modify = read, send, and change labels. No permanent delete.
@@ -33,12 +34,25 @@ export function parseList(s: string): string[] {
 
 const dec = (d?: string | null) => (d ? Buffer.from(d.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8') : '');
 
-export function walk(p: any, out: { text: string; html: string; att: any[] } = { text: '', html: '', att: [] }) {
+type Body = { text: string; html: string; att: any[] };
+// The text, HTML and files of an email. An image the HTML shows (by its Content-ID) is
+// marked `inline`, so a signature logo is not listed as an attachment.
+export function walk(p: any): Body {
+  const out = parts(p);
+  const shown = usedCids(out.html);
+  out.att.forEach(a => { if (a.cid && shown.includes(a.cid)) a.inline = true; });
+  return out;
+}
+function parts(p: any, out: Body = { text: '', html: '', att: [] }): Body {
   if (!p) return out;
-  if (p.filename && p.body?.attachmentId) out.att.push({ name: p.filename, id: p.body.attachmentId, size: p.body.size || 0, type: p.mimeType });
+  const cid = cleanCid(p.headers?.find((h: any) => h.name?.toLowerCase() === 'content-id')?.value);
+  const image = /^image\//i.test(p.mimeType || '');
+  if (p.body?.attachmentId && (p.filename || (cid && image))) {
+    out.att.push({ name: p.filename || 'image.' + String(p.mimeType).split('/')[1].replace(/\W.*/, ''), id: p.body.attachmentId, size: p.body.size || 0, type: p.mimeType, ...(cid ? { cid } : {}) });
+  }
   else if (p.mimeType === 'text/plain' && !out.text) out.text = dec(p.body?.data);
   else if (p.mimeType === 'text/html' && !out.html) out.html = dec(p.body?.data);
-  (p.parts || []).forEach((x: any) => walk(x, out));
+  (p.parts || []).forEach((x: any) => parts(x, out));
   return out;
 }
 

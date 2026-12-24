@@ -6,6 +6,8 @@ import { LABELS } from '@/lib/templates';
 import { useApp } from './Shell';
 import { Av, Ic, LabelChip, fut, rel, today } from './icons';
 import CreateWork from './CreateWork';
+import EmailBody from './EmailBody';
+import { fileSize, realFiles } from '@/lib/attachments';
 import { decodeEntities } from '@/lib/text';
 import { cached, loadThread } from '@/lib/thread-cache';
 import { domainOf, PUBLIC_DOMAINS } from '@/lib/domains';
@@ -73,7 +75,7 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
   const [clients, setClients] = useState<any[]>([]);
   const [work, setWork] = useState<any[]>([]);
   const [exp, setExp] = useState<Record<string, boolean>>({});
-  const [html, setHtml] = useState<Record<string, boolean>>({});
+  const [plain, setPlain] = useState<Record<string, boolean>>({});
   const [cmp, setCmp] = useState<null | 'reply' | 'all' | 'fwd' | 'note'>(null);
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
@@ -394,7 +396,7 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
                 <Av name={nm} />
                 <div className="who"><div className="who1"><b>{nm}</b> <span className="mu">{m.from_email}</span></div><div className="who2">to {(m.to_emails || []).join(', ') || '—'}{m.cc_emails?.length ? ` · cc ${m.cc_emails.join(', ')}` : ''}</div></div>
                 <span className={'tm' + (m.status === 'failed' ? ' err' : '')} title={m.status === 'sent' ? rel(m.sent_at) : undefined}>{m.status === 'scheduled' ? 'Scheduled · ' + fmtAt(m.sent_at) : m.status === 'failed' ? 'Not sent' : m.status === 'sending' ? 'Sending…' : fut(m.sent_at)}</span>
-                {m.body_html && <button className="lk" onClick={() => setHtml(h => ({ ...h, [m.id]: !h[m.id] }))}>{html[m.id] ? 'Plain text' : 'Original'}</button>}
+                {m.body_html && <button className="lk" title={plain[m.id] ? 'Show the email with its design' : 'Show only the text'} onClick={() => setPlain(h => ({ ...h, [m.id]: !h[m.id] }))}>{plain[m.id] ? 'Original' : 'Plain text'}</button>}
                 {!last && <button className="lk" aria-label="Collapse" onClick={() => setExp(x => ({ ...x, [m.id]: false }))}><Ic k="up" /></button>}
               </div>
               {(m.status === 'scheduled' || m.status === 'failed') && (
@@ -433,13 +435,13 @@ export default function ThreadPane({ t, onBack, onPatch, onMove, onRefresh }: Pa
               )}
               {m.fwd_from_email && <div className="fwdban"><Ic k="fwd" /><span>Forwarded by <b>{(m.from_name || m.from_email).split(' ')[0]}</b> · from client <b>{m.fwd_from_name || m.fwd_from_email}</b> <span className="mu">&lt;{m.fwd_from_email}&gt;</span></span></div>}
               {m.is_outbound && m.created_by && <div className="sentby mu sm">{m.status === 'scheduled' ? 'Scheduled' : m.status === 'failed' ? 'Written' : 'Sent'} by {pname(m.created_by)}{m.from_email && threadBox && m.from_email.toLowerCase() !== String(threadBox.email).toLowerCase() ? ` from ${m.from_email}` : ''}</div>}
-              {html[m.id] ? <iframe className="html" sandbox="" srcDoc={m.body_html} title="Original email" /> : <div className="mbd">{m.body_text}</div>}
-              {m.attachments?.length > 0 && <div className="atts">{m.attachments.map((a: any) => (
-                <a key={a.id} className="chip" href={`/api/attachments?m=${m.id}&a=${encodeURIComponent(a.id)}`} target="_blank" rel="noreferrer"><Ic k="file" />{a.name}</a>
+              <EmailBody m={m} plain={!!plain[m.id]} forwarded={!!m.fwd_from_email || /^\s*(fwd?|fw)\s*:/i.test(t.subject || '')} />
+              {realFiles(m.attachments).length > 0 && <div className="atts">{realFiles(m.attachments).map((a: any) => (
+                <a key={a.id} className="chip" href={`/api/attachments?m=${m.id}&a=${encodeURIComponent(a.id)}`} target="_blank" rel="noreferrer"><Ic k="file" /><span className="attn">{a.name}</span>{a.size ? <small>{fileSize(a.size)}</small> : null}</a>
               ))}</div>}
               {m.id === answerId && openReq && (
                 <ReceivedBox key={openReq.id + m.id} req={openReq} items={reqItems[openReq.id] || []} who={(m.from_name || m.from_email).split(' ')[0]}
-                  attachments={m.attachments || []} onChanged={() => { loadReqs(); refreshCounts(); }} toast={toast} />
+                  attachments={realFiles(m.attachments)} onChanged={() => { loadReqs(); refreshCounts(); }} toast={toast} />
               )}
             </div>
           );
