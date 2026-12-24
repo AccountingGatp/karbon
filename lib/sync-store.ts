@@ -55,7 +55,7 @@ export async function releaseLease(db: DB, key: string, value: string) {
 export const acquireSyncLease = (db: DB) => acquireLease(db, LOCK_KEY, LEASE_MS);
 export const releaseSyncLease = (db: DB, value: string) => releaseLease(db, LOCK_KEY, value);
 
-// One lease per mailbox: the 5-minute run, a Triage check and a Gmail push never
+// One lease per mailbox: the one-minute run, a Triage check and a Gmail push never
 // work on the same mailbox at the same time (each would overwrite the other's progress).
 export const MAILBOX_LEASE_MS = 90_000;
 export const mailboxLockKey = (id: string) => `gmail_sync:lock:${id}`;

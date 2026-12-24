@@ -20,11 +20,11 @@ app/
   api/threads/[id]/send  Reply, reply all, forward, schedule
   api/attachments        Streams an attachment from Gmail
   api/sync               "Sync now" button
-  api/cron               Runs every 5 minutes: new mail, scheduled sends, snoozes
+  api/cron               Runs every minute: new mail, scheduled sends, snoozes
 components/              Shell (sidebar, header), ThreadPane, CreateWork, icons
 lib/
   gmail.ts               Google OAuth client and email parsing
-  sync.ts                Imports Gmail messages into threads; the 5-minute job
+  sync.ts                Imports Gmail messages into threads; the one-minute job
   send.ts                Builds and sends emails through Gmail
   templates.ts           Work templates (GST, TDS, ITR, bookkeeping, audit) and labels
 supabase/migrations/     Database tables, security rules and live updates
@@ -41,7 +41,7 @@ node --test tests/gmail-sync.test.mjs  # Node.js 22.18+ or 24+
 
 ### Gmail sync reliability
 
-`lib/sync-engine.ts` starts every run, including quick checks, with **newest**: one Gmail list call for the 100 newest messages, minus those already saved, imported straight away. Then it runs separate jobs per mailbox: **live** (Gmail history since a cursor captured before the first import, so new mail never waits behind the backfill), **main** (the first import, newest first, then plain history), **gap** (a search when Gmail history has expired). Already-saved messages are skipped before fetching; imports run 4 at a time. **Pacing:** Gmail allows 6,000 quota units per mailbox per minute and a full `messages.get` costs 60, so the engine keeps a per-mailbox one-minute usage log in its state and stays under `GMAIL_SYNC_UNITS_PER_MINUTE` (default 5,000), with 600 reserved for the newest mail; a run that has used its share ends quietly and the next one carries on. A message that fails 3 runs in a row (not rate limits or network errors) is skipped. Each mailbox has its own lease (`gmail_sync:lock:<id>`), so the 5-minute job, Triage's quick checks (`/api/sync/kick`) and Gmail push (`/api/gmail/push`) never collide. State older than this version resumes automatically. Tests: `tests/gmail-sync.test.mjs` (engine) and `tests/live-sync.test.mjs` (end to end against a fake Gmail). Do not delete `gmail_sync:*` settings while imports are in progress.
+`lib/sync-engine.ts` starts every run, including quick checks, with **newest**: one Gmail list call for the 100 newest messages, minus those already saved, imported straight away. Then it runs separate jobs per mailbox: **live** (Gmail history since a cursor captured before the first import, so new mail never waits behind the backfill), **main** (the first import, newest first, then plain history), **gap** (a search when Gmail history has expired). Already-saved messages are skipped before fetching; imports run 4 at a time. **Pacing:** Gmail allows 6,000 quota units per mailbox per minute and a full `messages.get` costs 60, so the engine keeps a per-mailbox one-minute usage log in its state and stays under `GMAIL_SYNC_UNITS_PER_MINUTE` (default 5,000), with 600 reserved for the newest mail; a run that has used its share ends quietly and the next one carries on. A message that repeatedly fails is retained in a durable retry queue, so other emails continue without silently losing the failed message. Quota reservations are saved before requests and survive completed history passes. Each mailbox has its own lease (`gmail_sync:lock:<id>`), so the one-minute job, Triage's quick checks (`/api/sync/kick`) and Gmail push (`/api/gmail/push`) never collide. State older than this version resumes automatically. Tests: `tests/gmail-sync.test.mjs` (engine) and `tests/live-sync.test.mjs` (end to end against a fake Gmail). Do not delete `gmail_sync:*` settings while imports are in progress.
 
 ### Contact directory
 

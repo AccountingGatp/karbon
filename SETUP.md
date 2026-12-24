@@ -107,14 +107,14 @@ Do this while signed in with your **Workspace admin** account.
 
 ## Step 5: Turn on background syncing
 
-Every 5 minutes the app fetches new mail, sends scheduled emails and document-request reminders, starts monthly requests, and returns snoozed emails to Triage. This runs through `/api/cron`. **Without it, nothing scheduled goes out**, so make sure one of the two options below is set up.
+Every minute the app fetches new mail, sends scheduled emails and document-request reminders, starts monthly requests, and returns snoozed emails to Triage. This runs through `/api/cron`. **Without it, nothing scheduled goes out**, so make sure one of the two options below is set up.
 
-- **Vercel Pro plan:** nothing to do. `vercel.json` already schedules it every 5 minutes, and Vercel sends the `CRON_SECRET` automatically.
+- **Vercel Pro plan:** nothing to do. `vercel.json` already schedules it every minute, and Vercel sends the `CRON_SECRET` automatically.
 - **Vercel Hobby (free) plan:** Hobby only allows daily cron jobs, so **delete `vercel.json`** before deploying. Then let Supabase call the app instead. In Supabase → SQL Editor, run (with your address and secret):
   ```sql
   create extension if not exists pg_cron;
   create extension if not exists pg_net;
-  select cron.schedule('kaarbon-tick', '*/5 * * * *', $$
+  select cron.schedule('kaarbon-tick', '* * * * *', $$
     select net.http_get(
       url := 'https://APP_URL_HERE/api/cron',
       headers := jsonb_build_object('Authorization', 'Bearer YOUR_CRON_SECRET'),
@@ -154,7 +154,7 @@ Kaarbon sorts every email into a client automatically, so one shared mailbox doe
 
 - **Triage checks Gmail itself** when someone opens it and every minute while it is open, so new mail shows within about a minute. The line next to the assignee filter says **Live · checked 1 minute ago**. If it turns red (*Not synced for …*), click it to see the problem in Settings.
 - **Settings → Mailboxes** shows **Last checked** for each mailbox (red after 15 minutes without a check) and the import progress.
-- **Latest mail first:** every check (the 5-minute job, Triage's one-minute check and Gmail push) starts with the newest 100 emails in Gmail and brings in any that are missing, before anything else. So the newest email always shows, even while a big first import is still running.
+- **Latest mail first:** every check (the one-minute job, Triage's one-minute check and Gmail push) starts with the newest 100 emails in Gmail and brings in any that are missing, before anything else. So the newest email always shows, even while a big first import is still running.
 - **Settings → Mail** (admins), for everyone:
   - **Automatic mail:** *Show in Triage with an FYI tag* (like Karbon) or *Move to Low priority*. **Move automatic mail already in Low priority back to Triage** fixes older mail in one click.
   - **Mail sent straight from Gmail** (not from Kaarbon): *Show in Triage (read)* (like Karbon) or *Sent only*.

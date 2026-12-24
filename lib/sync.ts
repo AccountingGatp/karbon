@@ -196,7 +196,7 @@ export async function importMessage(gmail: any, mb: any, id: string) {
 }
 
 // Sync one mailbox. The caller must hold that mailbox's lease (see withMailboxLease).
-// quick: only new mail (Triage opened, Gmail push), never the long imports.
+// Quick runs prioritize new mail, then help the resumable import within their deadline.
 // Gmail quota units Kaarbon may use per mailbox per minute (Google's limit is 6,000).
 // Only raise it if Google has raised your project's per-user limit.
 function unitsPerMinute() {
@@ -253,11 +253,12 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean } 
 
   // What Settings shows: when Kaarbon last reached Gmail, and what it is busy with.
   const patch: any = {};
-  if (result.status === 'complete' || result.status === 'pending') Object.assign(patch, { last_checked_at: new Date().toISOString(), sync_note: result.note || null });
+  if (result.checked) patch.last_checked_at = new Date().toISOString();
+  if (result.status === 'complete' || result.status === 'pending' || result.status === 'backoff') patch.sync_note = result.note || null;
   // A waiting retry must not overwrite a previous useful error with a generic one.
   if (result.status === 'backoff' && result.message && !result.message.startsWith('Waiting')) patch.last_error = `Sync paused: ${result.message}`;
   else if (result.status === 'error') patch.last_error = result.message;
-  else if (!result.retrying && (result.status === 'pending' || result.status === 'complete') && ((result.processed || 0) > 0 || result.message || result.status === 'complete')) patch.last_error = null;
+  else if (!result.retrying && (result.status === 'pending' || result.status === 'complete') && (result.checked || (result.processed || 0) > 0)) patch.last_error = null;
   if (Object.keys(patch).length) {
     let { error } = await db.from('mailboxes').update(patch).eq('id', mb.id);
     if (error && missingColumn(error)) {   // before the 20261221100000 database update
@@ -294,13 +295,17 @@ export async function quickSync(o: { mailboxIds?: string[]; emails?: string[]; s
     && (!o.mailboxIds || o.mailboxIds.includes(m.id))
     && (!o.emails || o.emails.includes(String(m.email).toLowerCase())));
   const out: Record<string, any> = {};
+  // Check the stalest mailbox first so a large mailbox cannot always take
+  // the entire quick-check window. Keep imports across mailboxes ordered
+  // (shared RFC Message-IDs are deduplicated across connected mailboxes).
+  wanted.sort((a: any, b: any) => (Date.parse(a.last_checked_at || '') || 0) - (Date.parse(b.last_checked_at || '') || 0));
   for (const mb of wanted) {
     if (Date.now() + 12_000 >= deadline) break;
     const last = Date.parse(mb.last_checked_at || '') || 0;
     if (Date.now() - last < minGap) { out[mb.email] = 'fresh'; continue; }
     try {
       const r = await withMailboxLease(mb.id, () => syncMailbox(mb, deadline, { quick: true }));
-      out[mb.email] = r ? { status: r.status, imported: r.imported } : 'busy';
+      out[mb.email] = r ? { status: r.status, imported: r.imported, checked: r.checked } : 'busy';
     } catch (e: any) { out[mb.email] = { status: 'error', message: String(e?.message || e).slice(0, 200) }; }
   }
   return out;
@@ -319,15 +324,15 @@ export async function runTick() {
     const now = new Date().toISOString();
     const { data: woke, error: wakeError } = await db.from('threads').update({ folder: 'inbox', unread: true, snooze_until: null })
       .eq('folder', 'later').lte('snooze_until', now).select('id');
-    if (wakeError) throw wakeError;
-    out.woke = woke?.length || 0;
+    if (wakeError) console.error('snooze wake failed', wakeError.message);
+    else out.woke = woke?.length || 0;
 
     // Monthly requests, then emails due to go out, then reminders. Leave time for mailbox sync.
     const outbox = await import('./outbox');
     const sendUntil = started + 25_000;
     try { out.series = await outbox.runDueSeries(db, new Date(), sendUntil); } catch (e: any) { console.error('monthly requests failed', e?.message); }
-    const due = await outbox.sendDue(db, new Date(), sendUntil);
-    out.sent = due.sent; out.failed = due.failed;
+    try { const due = await outbox.sendDue(db, new Date(), sendUntil); out.sent = due.sent; out.failed = due.failed; }
+    catch (e: any) { console.error('scheduled outbox failed', e?.message); }
     try { Object.assign(out, await outbox.sendReminders(db, new Date(), sendUntil)); } catch (e: any) { console.error('reminders failed', e?.message); }
 
     const { data: mbs, error: mailboxesError } = await db.from('mailboxes').select('*').order('id');

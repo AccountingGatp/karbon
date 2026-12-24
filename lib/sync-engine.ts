@@ -39,7 +39,8 @@ export const LIVE_PAGE_SIZE = 100;
 const OVERLAP_MS = 60 * 60_000;          // catch-up searches start an hour early (imports are idempotent)
 const MAX_PAGES_PER_JOB = 20;
 export const MIN_RETRY_MS = 65_000;
-/** a message that fails this many runs (not rate limits or network blips) is skipped */
+const NORMAL_GAP_MS = 30_000;
+/** Isolate a repeatedly failing message in a durable retry queue. */
 export const MAX_TRIES = 3;
 const MAX_RETRY_MS = 15 * 60_000;
 const MIN_REQUEST_TIME_MS = 10_000;
@@ -67,10 +68,12 @@ export type SyncState = {
   imported?: number;
   /** the last failure was a Gmail rate limit (then even quick checks wait) */
   quota?: boolean;
-  /** failed attempts per message; a message that keeps failing is skipped after a few tries */
+  /** failed attempts per message before it is moved to the durable retry queue */
   tries?: Record<string, number>;
-  /** messages skipped because Gmail could never return them */
+  /** legacy counter from an older engine; keep it for diagnostics */
   skipped?: number;
+  /** Messages that need another attempt, even after the history cursor advances. */
+  deferred?: Record<string, { failures: number; retryAt: number }>;
   /** Gmail quota units used in the last minute: [time ms, units] */
   usage?: [number, number][];
   startedAt?: number;
@@ -80,6 +83,8 @@ export type SyncResult = {
   retryAt?: string; message?: string; note?: string | null;
   /** newest mail was checked, but the rest is still waiting for a retry */
   retrying?: boolean;
+  /** A Gmail request actually succeeded; a cooldown alone is not a check. */
+  checked?: boolean;
 };
 export type Page = { ids: string[]; nextPageToken?: string | null; historyId?: string | null };
 type Mailbox = { history_id?: string | null; last_synced_at?: string | null };
@@ -113,7 +118,7 @@ export function errorStatus(e: any): number {
 export function isQuotaError(e: any): boolean {
   const reasons = e?.response?.data?.error?.errors?.map((x: any) => x.reason).join(' ') || '';
   return errorStatus(e) === 429 ||
-    /quota exceeded|rate.?limit|resource.?exhausted|too many requests/i.test(String(e?.message || e) + ' ' + reasons);
+    /quota.?exceeded|rate.?limit|daily.?limit|resource.?exhausted|too many requests/i.test(String(e?.message || e) + ' ' + reasons);
 }
 function isTransient(e: any): boolean {
   const status = errorStatus(e);
@@ -159,6 +164,8 @@ export function progressNote(s: SyncState): string | null {
   const n = (s.imported || 0).toLocaleString('en-IN');
   if (s.mode === 'initial') return `Importing recent mail · ${n} imported so far`;
   if (s.gap) return 'Catching up on missed mail';
+  const retrying = Object.keys(s.deferred || {}).length;
+  if (retrying) return `Retrying ${retrying} message${retrying === 1 ? '' : 's'}`;
   return null;
 }
 
@@ -173,7 +180,7 @@ export async function runMailboxBatch(
   if (state.version !== 2) state = { ...state, version: 2 };
   // Importing older mail on request was removed; an import already running is stopped.
   if (state.older) { state.older = null; state.imported = state.mode === 'initial' ? state.imported : 0; }
-  let imported = 0, attempted = 0;
+  let imported = 0, attempted = 0, checked = false;
   const enoughTime = () => d.now() + MIN_REQUEST_TIME_MS < deadline;
   // ---- pacing: stay under Gmail's per-minute limit ----
   const perMinute = Math.max(GMAIL_COST.get * 2, opts.unitsPerMinute ?? SYNC_UNITS_PER_MINUTE);
@@ -190,7 +197,13 @@ export async function runMailboxBatch(
     const cap = newest ? perMinute : perMinute - reserve;
     while (true) {
       const n = Math.min(want, Math.floor((cap - used()) / each));
-      if (n >= 1) { state.usage!.push([d.now(), n * each]); return n; }
+      if (n >= 1) {
+        // Persist the reservation BEFORE a request so a terminated serverless invocation
+        // cannot lose quota accounting and immediately start another oversized batch.
+        state.usage!.push([d.now(), n * each]);
+        await d.save(state);
+        return n;
+      }
       const oldest = state.usage!.length ? state.usage![0][0] : d.now();
       const ms = Math.max(250, oldest + WINDOW_MS - d.now() + 50);
       if (d.now() + ms + MIN_REQUEST_TIME_MS >= deadline) throw PACED;
@@ -201,7 +214,7 @@ export async function runMailboxBatch(
   const spend = (units: number, newest = false) => allow(1, units, newest);
   const room = () => enoughTime() && attempted < maxMessages;
   const result = (status: SyncResult['status'], message?: string): SyncResult => ({
-    imported, processed: attempted, status, note: progressNote(state),
+    imported, processed: attempted, checked, status, note: progressNote(state),
     ...(status !== 'complete' ? { retryAt: new Date(state.notBefore).toISOString() } : {}), ...(message ? { message } : {})
   });
   // Quick checks (Triage opened, Gmail push) skip the normal pause. After a failure that was
@@ -214,15 +227,25 @@ export async function runMailboxBatch(
   if (!enoughTime()) return result('pending');
   if (!opts.quick) {
     // Cooldown is durable even if the server stops this invocation.
-    state.notBefore = d.now() + MIN_RETRY_MS;
+    state.notBefore = d.now() + NORMAL_GAP_MS;
     await d.save(state);
   }
 
-  // Import the front of a job's queue, a few at a time. Only successful (or intentionally
-  // skipped) messages leave the queue; a failure keeps it and everything after it.
-  const drainPending = async (job: { pending: string[] }) => {
+  const markSuccess = (id: string, added: boolean) => {
+    if (added) { imported++; state.imported = (state.imported || 0) + 1; }
+    if (state.tries?.[id]) delete state.tries[id];
+    if (state.deferred?.[id]) delete state.deferred[id];
+  };
+  const defer = (id: string) => {
+    const queue = state.deferred || (state.deferred = {});
+    const failures = (queue[id]?.failures || 0) + 1;
+    queue[id] = { failures, retryAt: d.now() + retryDelay(failures) };
+  };
+  // A failing email never disappears: repeatedly failing IDs are held in a durable
+  // retry queue, allowing other mail to proceed instead of blocking the whole mailbox.
+  const drainPending = async (job: { pending: string[] }, priority = false) => {
     while (job.pending.length && room()) {
-      const n = await allow(Math.min(concurrency, maxMessages - attempted, job.pending.length), GMAIL_COST.get);
+      const n = await allow(Math.min(concurrency, maxMessages - attempted, job.pending.length), GMAIL_COST.get, priority);
       const chunk = job.pending.slice(0, n);
       const results = await Promise.allSettled(chunk.map(id => d.importOne(id)));
       const keep: string[] = [];
@@ -230,15 +253,14 @@ export async function runMailboxBatch(
       results.forEach((r, i) => {
         const id = chunk[i];
         if (r.status === 'fulfilled') {
-          if (r.value) { imported++; state.imported = (state.imported || 0) + 1; }
-          if (state.tries?.[id]) delete state.tries[id];
+          markSuccess(id, r.value);
           return;
         }
         // Rate limits and network blips never count against a message.
         if (!isQuotaError(r.reason) && !isTransient(r.reason)) {
           const tries = state.tries || (state.tries = {});
           tries[id] = (tries[id] || 0) + 1;
-          if (tries[id] >= MAX_TRIES) { delete tries[id]; state.skipped = (state.skipped || 0) + 1; return; }
+          if (tries[id] >= MAX_TRIES) { delete tries[id]; defer(id); return; }
         }
         keep.push(id); failure = failure || r.reason;
       });
@@ -250,7 +272,7 @@ export async function runMailboxBatch(
     }
   };
   const fresh = async (ids: string[]) => {
-    const unique = Array.from(new Set(ids.filter(Boolean)));
+    const unique = Array.from(new Set(ids.filter(id => !!id && !state.deferred?.[id])));
     if (!d.known || !unique.length) return unique;
     const have = await d.known(unique);
     return unique.filter(id => !have.has(id));
@@ -258,15 +280,27 @@ export async function runMailboxBatch(
   // Work through a paged job until it is finished, time runs out, or the cap is reached.
   // Returns true when every page and message is done.
   const runPaged = async (job: { pageToken: string | null; pending: string[]; lastPage: boolean },
-    fetch: (pageToken: string | null) => Promise<Page>, onLastPage?: (p: Page) => void) => {
+    fetch: (pageToken: string | null) => Promise<Page>, onLastPage?: (p: Page) => void, priority = false) => {
     let pages = 0;
     while (true) {
-      await drainPending(job);
+      await drainPending(job, priority);
       if (job.pending.length) return false;
       if (job.lastPage) return true;
       if (!room() || pages >= MAX_PAGES_PER_JOB) return false;
-      await spend(GMAIL_COST.list);
-      const page = await fetch(job.pageToken);
+      await spend(priority ? GMAIL_COST.history : GMAIL_COST.list, priority);
+      let page: Page;
+      try { page = await fetch(job.pageToken); }
+      catch (e) {
+        // All job types (live, main and gap) can receive an expired page token.
+        // Restart this job from page one; already imported IDs are deduplicated.
+        if (job.pageToken && errorStatus(e) === 400 && !isQuotaError(e)) {
+          job.pageToken = null; job.lastPage = false; job.pending = [];
+          await d.save(state);
+          return false;
+        }
+        throw e;
+      }
+      checked = true;
       pages++;
       job.pending = await fresh(page.ids);
       job.pageToken = page.nextPageToken || null;
@@ -281,6 +315,7 @@ export async function runMailboxBatch(
     if (state.mode === 'initial' && !state.targetHistoryId) {
       await spend(GMAIL_COST.profile);
       state.targetHistoryId = await d.profile();
+      checked = true;
       if (!state.targetHistoryId) throw new Error('Gmail returned no history cursor.');
       state.query = initialQuery(d.now(), days, mailbox.last_synced_at);
       state.startedAt = d.now();
@@ -293,13 +328,19 @@ export async function runMailboxBatch(
     // A message that fails here is not lost: the jobs below import it with full retries.
     if (d.listNewest && room()) {
       await spend(GMAIL_COST.list, true);
-      const ids = (await fresh(await d.listNewest())).slice(0, Math.max(0, maxMessages - attempted));
+      const newest = await d.listNewest();
+      checked = true;
+      const ids = (await fresh(newest)).slice(0, Math.max(0, maxMessages - attempted));
       for (let i = 0; i < ids.length && enoughTime();) {
         const chunk = ids.slice(i, i + await allow(Math.min(concurrency, ids.length - i), GMAIL_COST.get, true));
         i += chunk.length;
         const results = await Promise.allSettled(chunk.map(id => d.importOne(id)));
         attempted += chunk.length;
-        results.forEach(r => { if (r.status === 'fulfilled' && r.value) imported++; });
+        results.forEach((r, i) => {
+          if (r.status === 'fulfilled') markSuccess(chunk[i], r.value);
+          else if (!isQuotaError(r.reason)) defer(chunk[i]);
+        });
+        await d.save(state);
         const quota = results.find(r => r.status === 'rejected' && isQuotaError((r as PromiseRejectedResult).reason));
         if (quota) throw (quota as PromiseRejectedResult).reason;
       }
@@ -317,7 +358,7 @@ export async function runMailboxBatch(
       }
       const live = state.live;
       try {
-        const done = await runPaged(live, token => d.listHistory!(live.historyId, token), p => { live.nextHistoryId = p.historyId || live.historyId; });
+        const done = await runPaged(live, token => d.listHistory!(live.historyId, token), p => { live.nextHistoryId = p.historyId || live.historyId; }, true);
         if (done) {
           // The whole window is imported: move the cursor forward for the next run.
           live.historyId = live.nextHistoryId || live.historyId;
@@ -328,7 +369,9 @@ export async function runMailboxBatch(
         if (!expired(e)) throw e;
         // Gmail no longer has that history: search for everything since then instead.
         state.gap = mergeGap(state.gap, live.at - OVERLAP_MS, d.now());
+        await spend(GMAIL_COST.profile, true);
         const now = await d.profile();
+        checked = true;
         state.live = { historyId: now, at: d.now(), pageToken: null, pending: [], nextHistoryId: null, lastPage: false };
         await d.save(state);
       }
@@ -337,22 +380,26 @@ export async function runMailboxBatch(
     // ---- 2. main: the first import, or history since the last run --------------------
     // Quick checks carry on with the import too: the pacing above keeps it under Gmail's limit.
     let caughtUp: string | null = null;
+    let mainDone = false;
     {
-      let mainDone = false;
       try {
         mainDone = await runPaged(state, () => d.list(state), p => {
           if (state.mode === 'history') state.targetHistoryId = p.historyId || state.baseHistoryId;
-        });
+        }, state.mode === 'history');
       } catch (e: any) {
         if (state.mode === 'history' && expired(e)) {
           // A stale history cursor: catch up by searching since the last good sync,
           // and continue from Gmail's current cursor. Never advance the old cursor.
           const since = Date.parse(mailbox.last_synced_at || '') || (d.now() - days * 86_400_000);
           state.gap = mergeGap(state.gap, since - OVERLAP_MS, d.now());
+          await spend(GMAIL_COST.profile, true);
           state.baseHistoryId = await d.profile();
+          checked = true;
           state.pageToken = null; state.pending = []; state.lastPage = false; state.targetHistoryId = null;
-          await d.complete(state.baseHistoryId);
+          // Save the catch-up range before advancing the cursor, even if the
+          // server is interrupted between the two database writes.
           await d.save(state);
+          await d.complete(state.baseHistoryId);
           caughtUp = 'Gmail history expired. Catching up with a search; nothing will be missed.';
         } else {
         if (state.pageToken && errorStatus(e) === 400 && !isQuotaError(e)) {
@@ -374,13 +421,17 @@ export async function runMailboxBatch(
         if (!cursor) throw new Error('Cannot complete mail sync without a history cursor.');
         await d.complete(cursor);
         const next = freshState({ history_id: cursor });
-        next.notBefore = opts.quick ? state.notBefore : Math.max(state.notBefore, d.now() + MIN_RETRY_MS);
+        next.notBefore = opts.quick ? state.notBefore : Math.max(state.notBefore, d.now() + NORMAL_GAP_MS);
         next.gap = state.gap || null;
+        // A completed history pass does not reset the rolling quota window or lose retries.
+        next.usage = state.usage || [];
+        next.deferred = state.deferred;
+        next.skipped = state.skipped;
         // Unfinished live work (a page in progress) is replayed by history from its cursor.
         next.imported = state.mode === 'initial' ? 0 : state.imported || 0;
         state = next;
         await d.save(state);
-        if (!state.gap) return { imported, processed: attempted, status: 'complete', note: null };
+        if (!state.gap && !Object.keys(state.deferred || {}).length) return result('complete');
       }
     }
 
@@ -390,11 +441,26 @@ export async function runMailboxBatch(
       if (await runPaged(gap, token => d.listQuery!(gap.query, token))) { state.gap = null; await d.save(state); }
     }
 
+    // Retry a few isolated failures without holding up the live or history cursor.
+    // Successful imports (including messages deleted from Gmail) leave the queue;
+    // all other failures retain their ID and a future retry time.
+    const due = Object.entries(state.deferred || {})
+      .filter(([, entry]) => entry.retryAt <= d.now())
+      .sort((a, b) => a[1].retryAt - b[1].retryAt).slice(0, 10);
+    for (const [id] of due) {
+      if (!room()) break;
+      await spend(GMAIL_COST.get);
+      attempted++;
+      try { markSuccess(id, await d.importOne(id)); }
+      catch (e) { if (isQuotaError(e)) throw e; defer(id); }
+      await d.save(state);
+    }
+
     state.failures = 0; state.quota = false;
     await d.save(state);
-    const busy = state.mode === 'initial' || !!state.gap || state.pending.length > 0 || !!state.pageToken;
+    const busy = (!mainDone && !caughtUp) || state.mode === 'initial' || !!state.gap || state.pending.length > 0 || !!state.pageToken || Object.keys(state.deferred || {}).length > 0;
     if (busy) return result('pending', caughtUp || undefined);
-    return { imported, processed: attempted, status: 'complete', note: null, ...(caughtUp ? { message: 'Gmail history had expired; missed mail was found with a search.' } : {}) };
+    return result('complete', caughtUp ? 'Gmail history had expired; missed mail was found with a search.' : undefined);
   } catch (e: any) {
     if (e === PACED) {
       // This minute's share of Gmail's limit is used: not an error, the next run carries on.
@@ -408,7 +474,11 @@ export async function runMailboxBatch(
       // Gmail's limit is per minute (other apps on this mailbox count too): treat the minute
       // as used, and try again after it rolls over, never hours later.
       state.usage = [...(state.usage || []), [d.now(), perMinute]];
-      state.notBefore = Math.max(state.notBefore, d.now() + Math.min(5 * 60_000, WINDOW_MS * state.failures + 5_000));
+      const header = e?.response?.headers?.get?.('retry-after') ?? e?.response?.headers?.['retry-after'];
+      const seconds = header == null ? NaN : Number(header);
+      const retryAt = Number.isFinite(seconds) ? d.now() + Math.max(0, seconds) * 1000 : Date.parse(String(header || ''));
+      state.notBefore = Math.max(state.notBefore, Number.isFinite(retryAt) ? retryAt : 0,
+        d.now() + Math.min(5 * 60_000, WINDOW_MS * state.failures + 5_000));
     } else state.notBefore = Math.max(state.notBefore, d.now() + retryDelay(state.failures));
     await d.save(state);
     if (isQuotaError(e)) return result('backoff', 'Gmail rate limit reached; import will resume automatically.');

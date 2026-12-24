@@ -1,5 +1,5 @@
 // New emails, send later, document requests with automatic reminders, and
-// monthly repeating requests. Runs on the server (API routes and the 5-minute timer).
+// monthly repeating requests. Runs on the server (API routes and the one-minute timer).
 import { randomUUID } from 'node:crypto';
 import { supabaseAdmin } from './supabase/server';
 import { deliver, schedule, PENDING, isPending, SentButNotSaved } from './send';

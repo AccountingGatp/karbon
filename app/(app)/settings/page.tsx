@@ -60,14 +60,15 @@ function Settings() {
   const statusOf = (m: any) => {
     if (m.sync_enabled === false) return <span className="mu">Off</span>;
     if (m.last_error && !m.last_error.startsWith('Sync paused:')) return <span style={{ color: 'var(--rd)' }} title={m.last_error}>Problem: {m.last_error}</span>;
-    if (m.last_error) return <span className="mu" title={m.last_error}>Paused for a moment (Gmail limit) · carries on by itself</span>;
+    if (m.last_error) return <span className="mu" title={m.last_error}>{/rate limit/i.test(m.last_error) ? 'Gmail limit · automatically retrying' : 'Temporary sync issue · automatically retrying'}</span>;
+    if (m.last_checked_at && Date.now() - Date.parse(m.last_checked_at) > 5 * 60_000) return <span className="mu">Waiting for the next Gmail check</span>;
     if (m.sync_note) {
       const n = /([\d,]+) imported/.exec(m.sync_note);
       const text = /^Importing recent/.test(m.sync_note) ? `Live · loading past mail${n ? ` (${n[1]} so far)` : ''}`
         : /^Catching up/.test(m.sync_note) ? 'Live · catching up on missed mail' : m.sync_note;
-      return <span className="sync-note" title="New mail shows straight away. Older mail keeps loading in the background."><span className="dot" />{text}</span>;
+      return <span className="sync-note" title="Recent mail is prioritized; queued messages continue in the background."><span className="dot" />{text}</span>;
     }
-    if (m.last_synced_at || m.history_id) return 'Live';
+    if (m.last_synced_at || m.history_id) return 'Up to date';
     return <span className="mu">Connecting… first mail in a minute or two</span>;
   };
   const lastSeen = (m: any) => m.last_checked_at || m.last_synced_at;
@@ -142,7 +143,7 @@ function Settings() {
                 <label className="switch"><input type="checkbox" checked={m.sync_enabled !== false} onChange={e => saveMailbox(m.id, { sync_enabled: e.target.checked }, e.target.checked ? `${m.email} is on` : `${m.email} is off and hidden from Triage`)} aria-label={`Show ${m.email} in Triage`} /><span /></label>
               ) : (m.sync_enabled === false ? 'Off' : 'On')}</td>
               <td>{m.client_id ? <Link href={`/contacts?c=${m.client_id}`}>{clientName(m.client_id)}</Link> : <span className="mu">Not linked</span>}</td>
-              <td className={stale(m) ? 'stale' : ''} title={stale(m) ? 'No contact with Gmail for over 15 minutes. Check the 5-minute timer (SETUP.md, step 5).' : undefined}>{lastSeen(m) ? rel(lastSeen(m)) : 'Not yet'}</td>
+              <td className={stale(m) ? 'stale' : ''} title={stale(m) ? 'No contact with Gmail for over 15 minutes. Check the background timer (SETUP.md, step 5).' : undefined}>{lastSeen(m) ? rel(lastSeen(m)) : 'Not yet'}</td>
               <td>{statusOf(m)}</td>
             </tr>
           ))}</tbody>

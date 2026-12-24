@@ -7,7 +7,7 @@ export const maxDuration = 30;
 
 // Google Pub/Sub push endpoint: https://<your-site>/api/gmail/push?token=<GMAIL_PUSH_TOKEN>
 // Gmail says a mailbox changed; check it now. Always answer 2xx for a valid token so
-// Pub/Sub does not pile up retries (the 5-minute run is the safety net).
+// Pub/Sub does not pile up retries (the one-minute run is the safety net).
 export async function POST(req: Request) {
   if (!tokenMatches(new URL(req.url).searchParams.get('token'))) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   const email = pushedEmail(await req.json().catch(() => null));

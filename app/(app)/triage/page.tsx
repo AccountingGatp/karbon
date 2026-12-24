@@ -282,13 +282,24 @@ function Triage() {
   // (shared by the team: each mailbox is checked at most every 30 seconds).
   const [, tick] = useState(0);
   const [checking, setChecking] = useState(false);
+  const quietLoadRef = useRef(load); quietLoadRef.current = load;
   useEffect(() => {
     let alive = true, running = false;
     const kick = async () => {
       if (running || document.visibilityState !== 'visible') return;
       running = true; setChecking(true);
-      try { await fetch('/api/sync/kick', { method: 'POST' }); if (alive) await reloadMailboxes(); }
-      catch { /* the 5-minute run is the safety net */ }
+      try {
+        const response = await fetch('/api/sync/kick', { method: 'POST' });
+        if (alive) {
+          await reloadMailboxes();
+          if (response.ok) {
+            // Realtime normally updates the rows; a quiet reload also catches
+            // imports if the Realtime socket was disconnected.
+            await quietLoadRef.current(true);
+          }
+        }
+      }
+      catch { /* the background run is the safety net */ }
       finally { running = false; if (alive) setChecking(false); }
     };
     kick();
@@ -312,14 +323,16 @@ function Triage() {
     const failing = watched.filter((m: any) => m.last_error && (!lastOf(m) || Date.now() - lastOf(m) > 10 * 60_000));
     const problem = failing[0] || stale[0];
     if (problem) return { cls: 'bad', text: lastOf(problem) ? `${short(problem)}: no new mail check for ${ago(lastOf(problem)).replace(' ago', '')}` : `${short(problem)} can't sync — open Settings`, href: '/settings', tip: problem.last_error || 'Open Settings to see this mailbox.' };
+    const retry = watched.find((m: any) => m.last_error);
+    if (retry) return { cls: 'busy', text: `${short(retry)}: retrying sync…`, href: '/settings', tip: retry.last_error };
     const fresh = watched.filter((m: any) => !lastOf(m));
     if (fresh.length) return { cls: 'busy', text: checking ? `Connecting ${short(fresh[0])}…` : `Connecting ${short(fresh[0])} — first mail in a minute or two` };
-    const newest = Math.max(...watched.map(lastOf));
+    const oldest = Math.min(...watched.map(lastOf));
     // The every-minute check runs quietly; only say so when the last check is not recent.
-    if (checking && Date.now() - newest > 2 * 60_000) return { cls: 'busy', text: 'Checking for new mail…' };
+    if (checking && Date.now() - oldest > 2 * 60_000) return { cls: 'busy', text: 'Checking for new mail…' };
     const importing = watched.find((m: any) => m.sync_note);
     const n = importing && /([\d,]+) imported/.exec(importing.sync_note || '');
-    return { cls: '', text: `Up to date · checked ${ago(newest)}`, sub: importing ? `older mail still loading${n ? ` (${n[1]} so far)` : ''}` : '' };
+    return { cls: '', text: `${importing ? 'Syncing' : 'Up to date'} · checked ${ago(oldest)}`, sub: importing ? (n ? `recent mail loading (${n[1]} so far)` : importing.sync_note) : '' };
   })();
   const liveTip = watched.map((m: any) => `${m.email}: ${m.last_error && !m.sync_note ? 'problem – ' + m.last_error : m.sync_note || (lastOf(m) ? 'checked ' + ago(lastOf(m)) : 'not checked yet')}`).join('\n');
 

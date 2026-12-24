@@ -380,15 +380,22 @@ test('newest: already-saved emails cost no Gmail fetch', async () => {
   assert.equal(f.calls.filter(c => c[0] === 'import').length, 0);
 });
 
-test('newest: one broken email does not stop the others or the sync', async () => {
+test('newest: one broken email is retained for retry while other emails continue', async () => {
+  let bad = true;
   const f = fixture({ mailbox: { history_id: '50' }, pages: [{ ids: [], historyId: '51' }], behavior: {
-    importOne: async id => { if (id === 'bad') throw new Error('cannot parse'); }
+    importOne: async id => { if (id === 'bad' && bad) throw new Error('cannot parse'); }
   }});
   withNewest(f, ['x1', 'bad', 'x2']);
   const r = await f.batch();
-  assert.equal(r.status, 'complete');
+  assert.equal(r.status, 'pending');
   assert.equal(f.seen.has('x1') && f.seen.has('x2'), true);
   assert.equal(f.checkpoint, '51');
+  assert.ok(f.state.deferred.bad, 'failed message ID survives the completed history pass');
+  bad = false;
+  f.advance(MIN_RETRY_MS + 1);
+  assert.equal((await f.batch()).status, 'complete');
+  assert.equal(f.seen.has('bad'), true);
+  assert.equal(Object.keys(f.state.deferred).length, 0);
 });
 
 test('newest: a Gmail rate limit pauses the run safely', async () => {
@@ -407,16 +414,21 @@ test('plain-language progress for Settings', () => {
   assert.equal(progressNote({ mode: 'history' }), null);
 });
 
-test('one email Gmail can never return is skipped after 3 tries; the import finishes', async () => {
+test('repeatedly failing message is deferred, not discarded, and can later recover', async () => {
+  let broken = true;
   const f = fixture({ pages: [{ ids: ['a', 'broken', 'c'] }], behavior: {
-    importOne: async id => { if (id === 'broken') throw new Error('Invalid message format'); }
+    importOne: async id => { if (id === 'broken' && broken) throw new Error('Invalid message format'); }
   }});
   const results = [];
   for (let run = 0; run < 3; run++) { results.push((await f.batch()).status); f.advance(60 * 60_000); }
-  assert.deepEqual(results, ['error', 'error', 'complete']);
+  assert.deepEqual(results, ['error', 'error', 'pending']);
   assert.equal(f.seen.has('a') && f.seen.has('c'), true);
-  assert.equal(f.state.skipped, undefined, 'saved state is fresh after completing');
+  assert.ok(f.state.deferred.broken, 'the exact failed ID is persisted');
   assert.equal(f.checkpoint, '1000');
+  broken = false;
+  assert.equal((await f.batch()).status, 'complete');
+  assert.ok(f.seen.has('broken'));
+  assert.equal(Object.keys(f.state.deferred).length, 0);
 });
 
 test('rate limits and network blips never count towards skipping an email', async () => {
@@ -513,3 +525,48 @@ test('after a Gmail rate limit the retry is about a minute later, not many minut
   assert.ok(f.state.notBefore - before <= 70_000, `retry in ${(f.state.notBefore - before) / 1000}s`);
 });
 
+
+
+test('pacing: successful history completion retains rolling quota across an immediate quick check', async () => {
+  const f = fixture({ mailbox: { history_id: '50' }, pages: [{ ids: Array.from({length:70}, (_,i) => 'a'+i), historyId:'51' }] });
+  const opt = { unitsPerMinute: SYNC_UNITS_PER_MINUTE, concurrency: 4 };
+  assert.equal((await f.batch(600, 45000, opt)).status, 'complete');
+  const used = f.state.usage.reduce((sum, [,units]) => sum+units, 0);
+  assert.ok(used >= 70 * GMAIL_COST.get, 'completion keeps the actual quota reservations');
+  f.d.list = async () => ({ids:Array.from({length:40},(_,i)=>'b'+i), historyId:'52'});
+  f.advance(1000);
+  const r = await f.batch(600, 22000, {...opt, quick: true});
+  assert.equal(r.status, 'pending');
+  assert.ok(f.state.usage.reduce((sum,[,units]) => sum+units,0) <= SYNC_UNITS_PER_MINUTE);
+  assert.ok(f.state.pending.length > 0);
+  assert.equal(f.checkpoint, '51', 'the rest is queued, not missed');
+});
+
+test('pacing: quota reservation is durable before sending each request', async () => {
+  const f = fixture({ pages: [{ids:['a','b']}] });
+  const importOne = f.d.importOne;
+  f.d.importOne = async id => {
+    assert.ok(f.state.usage.reduce((sum,[,units]) => sum+units,0) >= GMAIL_COST.profile + GMAIL_COST.list + 2*GMAIL_COST.get,
+      'quota is recorded before the request can consume it');
+    return importOne(id);
+  };
+  assert.equal((await f.batch(100,45000,{concurrency:2,unitsPerMinute:SYNC_UNITS_PER_MINUTE})).status,'complete');
+});
+
+test('a cooldown alone is not a successful Gmail check', async () => {
+  const f = fixture({pages:[{ids:['a']}]});
+  const first = await f.batch();
+  assert.equal(first.checked,true);
+  const waiting = await f.batch();
+  assert.equal(waiting.status,'pending');
+  assert.equal(waiting.checked,false);
+});
+
+test('Gmail Retry-After is respected when the server asks for a longer pause', async () => {
+  const f = fixture({pages:[{ids:['a']}],behavior:{
+    importOne: async () => { throw Object.assign(new Error('User rate limit exceeded'),{response:{status:429,headers:{'retry-after':'180'}}}); }
+  }});
+  const r = await f.batch();
+  assert.equal(r.status,'backoff');
+  assert.equal(f.state.notBefore,1800000180000);
+});
