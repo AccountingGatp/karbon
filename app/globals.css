@@ -967,3 +967,20 @@ ol.how li b{color:var(--ink);font-size:15px}
 .atts .chip:hover{border-color:var(--ac);color:var(--ac)}
 .atts .attn{overflow:hidden;text-overflow:ellipsis;max-width:260px}
 .atts small{color:var(--mu);font-size:12px}
+
+/* Work board: a fixed heading and an independent, scrollable list in every column. */
+main:has(> .work-page){overflow:hidden;padding-bottom:14px}
+.work-page{height:100%;min-height:0;display:flex;flex-direction:column}
+.work-page>.top{flex:none;margin-bottom:12px}
+.work-board{flex:1;min-height:0;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(258px,1fr);grid-template-rows:minmax(0,1fr);align-items:stretch;gap:12px;overflow-x:auto;overflow-y:hidden;padding-bottom:8px;scrollbar-color:var(--mu) transparent;scrollbar-width:thin}
+.work-column{background:var(--pa);border:1px solid var(--ln);border-radius:12px;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.work-column-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none;padding:13px 12px;margin:0;border-bottom:1px solid var(--ln);font-size:14px;line-height:1.25}
+.work-column-count{color:var(--mu);font-size:12px;background:var(--cd);border:1px solid var(--ln);border-radius:999px;padding:2px 8px;font-variant-numeric:tabular-nums;flex:none}
+.work-column-list{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior-y:contain;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:var(--mu) transparent;padding:10px 8px 10px 10px;display:flex;flex-direction:column;gap:8px}
+.work-column-list:focus-visible{outline-offset:-3px}
+.work-column-list .card{flex:none;margin:0;overflow-wrap:anywhere}
+.work-column-list .card:focus-visible{outline-offset:-2px}
+.work-column-list .card .meta{flex-wrap:wrap}
+.work-column-empty{font-size:13px;color:var(--mu);text-align:center;margin:14px 4px}
+@media(max-width:760px){main:has(> .work-page){padding:12px 12px 8px}.work-board{grid-auto-columns:minmax(258px,86%);gap:10px}.work-page>.top{gap:8px;margin-bottom:10px}.work-page>.top .btns{flex-wrap:wrap}}
+@media(max-height:440px){main:has(> .work-page){overflow-y:auto}.work-page{min-height:280px}}

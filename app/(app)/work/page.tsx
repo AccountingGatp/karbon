@@ -71,7 +71,7 @@ function Work() {
   const ini = (id: string) => pname(id).split(' ').map((s: string) => s[0]).join('');
 
   return (
-    <>
+    <div className="work-page">
       <div className="top">
         <div><p className="mu">Drag cards between columns, or open one to update it.</p></div>
         <div className="btns" style={{ alignItems: 'end' }}>
@@ -79,12 +79,13 @@ function Work() {
           <button className="pri" onClick={() => setMk(true)}>New work</button>
         </div>
       </div>
-      <div className="board">
+      <div className="work-board" aria-label="Work board">
         {STATUSES.map(([k, l]) => {
           const it = shown.filter(x => x.status === k);
           return (
-            <div key={k} className="col" onDragOver={e => e.preventDefault()} onDrop={e => { const it2 = items.find(x => x.id === e.dataTransfer.getData('text/plain')); if (it2 && it2.status !== k) setStatus(it2, k); }}>
-              <h3>{l}<span className="mu">{it.length}</span></h3>
+            <section key={k} className="work-column" aria-labelledby={`work-column-${k}`} onDragOver={e => e.preventDefault()} onDrop={e => { const it2 = items.find(x => x.id === e.dataTransfer.getData('text/plain')); if (it2 && it2.status !== k) setStatus(it2, k); }}>
+              <h3 id={`work-column-${k}`} className="work-column-heading"><span>{l}</span><span className="work-column-count">{it.length}</span></h3>
+              <div className="work-column-list" tabIndex={0} role="region" aria-label={`${l} work items`}>
               {it.map(x => {
                 const dn = (x.work_tasks || []).filter((t: any) => t.done).length, tot = (x.work_tasks || []).length;
                 const d = days(x.due_date);
@@ -96,7 +97,9 @@ function Work() {
                   </article>
                 );
               })}
-            </div>
+              {!it.length && <p className="work-column-empty">No work items</p>}
+              </div>
+            </section>
           );
         })}
       </div>
@@ -124,7 +127,7 @@ function Work() {
         </aside>
       )}
       {mk && <CreateWork clients={clients} onClose={() => setMk(false)} onDone={id => { setMk(false); load(); setOpen(id); }} />}
-    </>
+    </div>
   );
 }
 
