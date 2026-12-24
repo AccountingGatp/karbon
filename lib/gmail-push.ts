@@ -1,6 +1,6 @@
 // Optional instant sync: Gmail tells Kaarbon (through Google Pub/Sub) the moment a
 // mailbox changes, and Kaarbon checks that mailbox straight away. Without it, the
-// 5-minute run and the "Triage is open" check still keep mail current.
+// one-minute run and the "Triage is open" check still keep mail current.
 // Turn on by setting GMAIL_PUBSUB_TOPIC and GMAIL_PUSH_TOKEN (see SETUP.md).
 import { timingSafeEqual } from 'node:crypto';
 import { gmailFor } from './gmail';

@@ -331,7 +331,7 @@ test('a quick check during the first import brings new mail first, then helps th
 
 test('an older-mail import started before this update is stopped, nothing else changes', async () => {
   const f = fixture({ mailbox: { history_id: '50' }, pages: [{ ids: [], historyId: '55' }] });
-  await f.d.save({ version: 2, mode: 'history', baseHistoryId: '50', targetHistoryId: null, query: null, pageToken: null, pending: [], lastPage: false, notBefore: 0, failures: 0,
+  await f.d.save({ version: 2, mode: 'history', baseHistoryId: '50', targetHistoryId: null, query: null, pageToken: null, pending: [], lastPage: false, notBefore: 0, failures: 0, reconciledAt: 1800000000000, coveredDays: 30,
     older: { query: 'after:0 before:1790000001 -in:chats', pageToken: null, pending: ['o1'], lastPage: false, label: 'everything' }, imported: 7 });
   f.d.listQuery = async () => { throw new Error('older mail must not be searched'); };
   const r = await f.batch();

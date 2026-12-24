@@ -71,7 +71,9 @@ class Q {
     if (this.op === 'delete') { for (const r of hit) rows.splice(rows.indexOf(r), 1); return { data: hit, error: null }; }
     if (this.op === 'update' && this.t === 'threads' && this.patch.gmail_thread_id && hit.some(h => rows.some(o => o !== h && o.mailbox_id === h.mailbox_id && o.gmail_thread_id === this.patch.gmail_thread_id))) return { data: null, error: { code: '23505', message: 'duplicate thread' } };
     if (this.op === 'update' && this.t === 'messages' && globalThis.__oldStatuses && this.patch.status && !['sent', 'scheduled', 'failed'].includes(this.patch.status)) return { data: null, error: { code: '23514', message: 'violates check constraint "messages_status_check"' } };
-    if (this.op === 'update') { const b = bad(this.patch); if (b) return { data: null, error: { code: 'PGRST204', message: `Could not find the '${b}' column` } }; hit.forEach(r => Object.assign(r, this.patch)); return { data: hit, error: null }; }
+    if (this.op === 'update') { const b = bad(this.patch); if (b) return { data: null, error: { code: 'PGRST204', message: `Could not find the '${b}' column` } }; hit.forEach(r => Object.assign(r, this.patch));
+      // like Supabase: one row or null, so a refused lock is seen as refused
+      return { data: this.one ? hit[0] || null : hit, error: null }; }
     for (const [c, asc] of [...this.ord].reverse()) hit = [...hit].sort((a, b) => (a[c] === b[c] ? 0 : (a[c] > b[c] ? 1 : -1) * (asc ? 1 : -1)));
     if (this.lim != null) hit = hit.slice(0, this.lim);
     hit = hit.map(r => this.shape(r));

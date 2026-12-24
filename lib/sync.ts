@@ -4,10 +4,11 @@ import { decodeEntities, looksAutomated } from './text';
 import { domainOf, mailboxDomains, PUBLIC_DOMAINS } from './domains';
 import { forwardedFromClient } from './forward';
 import { KAARBON_HEADER } from './send';
+import { ALERT_HEADER } from './sync-alerts';
 import { errorStatus, getInitialDays, LIST_PAGE_SIZE, NEWEST_COUNT, NEWEST_QUERY, runMailboxBatch, type SyncResult } from './sync-engine';
 import {
   acquireSyncLease, releaseSyncLease, acquireMailboxLease, releaseMailboxLease, loadSyncState, saveSyncState,
-  readSetting, writeSetting, mailPrefs
+  readSetting, writeSetting, mailPrefs, lockMessage, loadSkipped, saveSkipped
 } from './sync-store';
 
 type DB = ReturnType<typeof supabaseAdmin>;
@@ -74,13 +75,15 @@ export const refIds = (...hs: (string | undefined | null)[]) =>
 async function linkedThread(db: DB, mb: any, inReplyTo?: string, references?: string) {
   const ids = refIds(inReplyTo, references);
   if (!ids.length) return null;
-  const { data } = await db.from('messages').select('thread_id, threads!inner(*)')
+  const { data, error } = await db.from('messages').select('thread_id, threads!inner(*)')
     .in('rfc_message_id', ids).eq('is_outbound', true).ilike('from_email', mb.email).neq('threads.mailbox_id', mb.id).limit(1);
+  if (error) throw error;
   return (data?.[0] as any)?.threads || null;
 }
 
 async function alreadyShown(db: DB, mb: any, rfcId: string) {
-  const { data } = await db.from('messages').select('thread_id, threads!inner(mailbox_id)').eq('rfc_message_id', rfcId).neq('threads.mailbox_id', mb.id).limit(5);
+  const { data, error } = await db.from('messages').select('thread_id, threads!inner(mailbox_id)').eq('rfc_message_id', rfcId).neq('threads.mailbox_id', mb.id).limit(5);
+  if (error) throw error;
   for (const row of (data || []) as any[]) {
     const { data: box } = await db.from('mailboxes').select('sync_enabled').eq('id', row.threads.mailbox_id).maybeSingle();
     if (box && box.sync_enabled !== false) return true;
@@ -88,7 +91,27 @@ async function alreadyShown(db: DB, mb: any, rfcId: string) {
   return false;
 }
 
-export async function importMessage(gmail: any, mb: any, id: string) {
+// Postgres cannot store the NUL character; one in a broken email would make saving fail.
+const clean = <T,>(s: T): T => (typeof s === 'string' ? s.replace(/\u0000/g, '') as any : s);
+
+// Labels of mail Kaarbon does not show. When one is removed (for example "Not spam"),
+// the email becomes visible and is imported then.
+const HIDDEN_LABELS = ['DRAFT', 'SPAM', 'TRASH', 'CHAT'];
+export function visibleIds(records: any[] | null | undefined): string[] {
+  const hidden = (labels: any) => (labels || []).some((l: string) => HIDDEN_LABELS.includes(l));
+  return (records || []).flatMap((h: any) => [
+    ...(h.messagesAdded || []).filter((a: any) => !hidden(a.message?.labelIds)),
+    ...(h.labelsRemoved || []).filter((a: any) => hidden(a.labelIds) && !hidden(a.message?.labelIds))
+  ].map((a: any) => a.message?.id).filter(Boolean));
+}
+
+type ImportOptions = {
+  /** called when the email is deliberately not saved and never will be */
+  skipped?: (id: string) => void;
+  /** only one mailbox is switched on, so no other can be saving the same email */
+  alone?: boolean;
+};
+export async function importMessage(gmail: any, mb: any, id: string, o: ImportOptions = {}) {
   const db = supabaseAdmin();
   const { data: exists, error: existsError } = await db.from('messages').select('id,thread_id').eq('gmail_message_id', id).maybeSingle();
   if (existsError) throw existsError;
@@ -98,26 +121,36 @@ export async function importMessage(gmail: any, mb: any, id: string) {
   try { m = (await gmail.users.messages.get({ userId: 'me', id, format: 'full' }, { timeout: 8000, retry: false })).data; }
   catch (e: any) { if (errorStatus(e) === 404) return false; throw e; }
   const L: string[] = m.labelIds || [];
-  if (L.some(l => ['DRAFT', 'SPAM', 'TRASH', 'CHAT'].includes(l))) return false;
+  if (L.some(l => HIDDEN_LABELS.includes(l))) return false;
 
   const from = parseAddr(hdr(m, 'From'));
   const outbound = L.includes('SENT') || from.email === mb.email.toLowerCase();
+  // Kaarbon's own "mailbox stopped syncing" email: do not show the Sent copy in Triage.
+  if (outbound && hdr(m, ALERT_HEADER)) { o.skipped?.(id); return false; }
   const body = walk(m.payload);
   const text = body.text || htmlToText(body.html);
   const sentAt = new Date(Number(m.internalDate) || Date.now()).toISOString();
-  const subject = hdr(m, 'Subject') || '(no subject)';
+  const subject = clean(hdr(m, 'Subject')) || '(no subject)';
   const to = parseList(hdr(m, 'To'));
   const rfcId = hdr(m, 'Message-ID') || hdr(m, 'Message-Id');
   // Gmail's copy of an email Kaarbon itself sent: it is already on its conversation.
   const kid = (hdr(m, KAARBON_HEADER) || '').trim();
   if (/^[0-9a-f-]{36}$/i.test(kid)) {
-    const { data: mine } = await db.from('messages').select('id, gmail_message_id').eq('id', kid).maybeSingle();
-    if (mine) { if (!mine.gmail_message_id) await db.from('messages').update({ gmail_message_id: id }).eq('id', kid); return false; }
+    const { data: mine, error: mineError } = await db.from('messages').select('id, gmail_message_id').eq('id', kid).maybeSingle();
+    if (mineError) throw mineError;
+    if (mine) {
+      if (!mine.gmail_message_id) await db.from('messages').update({ gmail_message_id: id }).eq('id', kid);
+      else if (mine.gmail_message_id !== id) o.skipped?.(id);
+      return false;
+    }
   }
   // A teammate forwarded a client's email: the client is the real sender.
   const fwd = outbound ? null : forwardedFromClient({ fromEmail: from.email, subject, text, internal: [...mailboxDomains(), domainOf(mb.email)] });
   const who = fwd?.email || from.email;
 
+  // From here until the email is saved, no other mailbox may be saving the same email.
+  const unlock = rfcId && !o.alone ? await lockMessage(db, rfcId) : async () => {};
+  try {
   let { data: th, error: lookupError } = await db.from('threads').select('*').eq('mailbox_id', mb.id).eq('gmail_thread_id', m.threadId).maybeSingle();
   if (lookupError) throw lookupError;
   const automated = !outbound && looksAutomated(from.email, {
@@ -128,7 +161,7 @@ export async function importMessage(gmail: any, mb: any, id: string) {
   if (!th) th = await linkedThread(db, mb, hdr(m, 'In-Reply-To'), hdr(m, 'References'));
   // The very same email already arrived in another switched-on mailbox (the client
   // wrote to accounting@ and nikhar@ together): show it once, not twice.
-  if (!th && rfcId && await alreadyShown(db, mb, rfcId)) return false;
+  if (!th && rfcId && await alreadyShown(db, mb, rfcId)) { o.skipped?.(id); return false; }
   if (!th) {
     const client_id = await matchClient(db, outbound ? to[0] : who);
     // Settings → Mail: automatic mail in Triage (FYI tag) or Low priority; mail the team
@@ -160,13 +193,14 @@ export async function importMessage(gmail: any, mb: any, id: string) {
   // The same email already on this conversation (e.g. a copy of our own reply that
   // was cc'd to this mailbox): do not show it twice.
   if (rfcId) {
-    const { data: dup } = await db.from('messages').select('id').eq('thread_id', th.id).eq('rfc_message_id', rfcId).limit(1);
-    if (dup?.length) return false;
+    const { data: dup, error: dupError } = await db.from('messages').select('id').eq('thread_id', th.id).eq('rfc_message_id', rfcId).limit(1);
+    if (dupError) throw dupError;
+    if (dup?.length) { o.skipped?.(id); return false; }
   }
   const row: any = {
-    thread_id: th.id, gmail_message_id: id, from_name: from.name, from_email: from.email,
+    thread_id: th.id, gmail_message_id: id, from_name: clean(from.name), from_email: clean(from.email),
     to_emails: to, cc_emails: parseList(hdr(m, 'Cc')), sent_at: sentAt,
-    body_text: text, body_html: body.html || null, snippet: decodeEntities(m.snippet),
+    body_text: clean(text), body_html: clean(body.html) || null, snippet: clean(decodeEntities(m.snippet)),
     rfc_message_id: rfcId, is_outbound: outbound, attachments: body.att,
     ...(fwd ? { fwd_from_email: fwd.email, fwd_from_name: fwd.name } : {})
   };
@@ -179,6 +213,7 @@ export async function importMessage(gmail: any, mb: any, id: string) {
     if (error.code === '23505') { await refreshThread(db, th.id, { strict: true }); return false; }
     throw error;
   }
+  await unlock();
   // A historical message should not reopen an already-cleared conversation.
   await refreshThread(db, th.id, { inbound: !outbound && (!th.last_message_at || sentAt >= th.last_message_at), strict: true });
   if (!outbound && th.client_id) await db.from('activity').insert({ client_id: th.client_id, thread_id: th.id, text: `Email received: ${subject}` });
@@ -193,6 +228,7 @@ export async function importMessage(gmail: any, mb: any, id: string) {
     catch (e: any) { console.error('request reply check failed', e?.message); }
   }
   return true;
+  } finally { await unlock(); }
 }
 
 // Sync one mailbox. The caller must hold that mailbox's lease (see withMailboxLease).
@@ -204,8 +240,13 @@ function unitsPerMinute() {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
-async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean } = {}): Promise<SyncResult> {
+// `boxes`: ids of all switched-on mailboxes.
+async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean; boxes: string[] }): Promise<SyncResult> {
   const db = supabaseAdmin();
+  const boxes = [...opts.boxes].sort().join(',');
+  let skipped: Set<string> | null = null, skippedChanged = false;
+  const newlySkipped = new Set<string>();
+  const readSkipped = async () => skipped || (skipped = await loadSkipped(db, mb.id, boxes));
   let gmail: any;
   async function client() {
     if (!gmail) gmail = await gmailFor(mb.id);
@@ -214,10 +255,10 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean } 
   const options = { timeout: 8000, retry: false };
   const history = async (startHistoryId: string, pageToken: string | null) => {
     const r = await (await client()).users.history.list({
-      userId: 'me', startHistoryId, historyTypes: ['messageAdded'], maxResults: 500, pageToken: pageToken || undefined
+      userId: 'me', startHistoryId, historyTypes: ['messageAdded', 'labelRemoved'], maxResults: 500, pageToken: pageToken || undefined
     }, options);
     return {
-      ids: (r.data.history || []).flatMap((h: any) => (h.messagesAdded || []).map((a: any) => a.message?.id)),
+      ids: visibleIds(r.data.history),
       nextPageToken: r.data.nextPageToken, historyId: r.data.historyId
     };
   };
@@ -238,11 +279,21 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean } 
       return (r.data.messages || []).map((x: any) => x.id);
     },
     known: async ids => {
-      const { data, error } = await db.from('messages').select('gmail_message_id').in('gmail_message_id', ids);
-      if (error) throw error;
-      return new Set((data || []).map((x: any) => x.gmail_message_id));
+      const have = new Set<string>();
+      for (let i = 0; i < ids.length; i += 200) {   // short enough for one database request
+        const { data, error } = await db.from('messages').select('gmail_message_id').in('gmail_message_id', ids.slice(i, i + 200));
+        if (error) throw error;
+        (data || []).forEach((x: any) => have.add(x.gmail_message_id));
+      }
+      if (have.size < ids.length) {
+        const skip = await readSkipped();
+        ids.forEach(id => { if (skip.has(id) || newlySkipped.has(id)) have.add(id); });
+      }
+      return have;
     },
-    importOne: async id => importMessage(await client(), mb, id),
+    importOne: async id => importMessage(await client(), mb, id, {
+      alone: opts.boxes.length < 2, skipped: x => { newlySkipped.add(x); skippedChanged = true; }
+    }),
     complete: async historyId => {
       const { error } = await db.from('mailboxes').update({
         history_id: historyId, last_synced_at: new Date().toISOString(), last_error: null
@@ -250,6 +301,10 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean } 
       if (error) throw error;
     }
   }, deadline, getInitialDays(process.env.INITIAL_SYNC_DAYS), { quick: !!opts.quick, unitsPerMinute: unitsPerMinute() });
+  if (skippedChanged) {
+    try { const all = await readSkipped(); newlySkipped.forEach(x => all.add(x)); await saveSkipped(db, mb.id, boxes, all); }
+    catch (e: any) { console.error('could not remember skipped mail', e?.message); }
+  }
 
   // What Settings shows: when Kaarbon last reached Gmail, and what it is busy with.
   const patch: any = {};
@@ -291,8 +346,9 @@ export async function quickSync(o: { mailboxIds?: string[]; emails?: string[]; s
   const { data: mbs, error } = await db.from('mailboxes').select('*').order('position', { ascending: true });
   if (error) throw error;
   const minGap = o.minGapMs ?? 30_000;
-  const wanted = (mbs || []).filter((m: any) => m.sync_enabled !== false
-    && (!o.mailboxIds || o.mailboxIds.includes(m.id))
+  const on = (mbs || []).filter((m: any) => m.sync_enabled !== false);
+  const boxes = on.map((m: any) => m.id);
+  const wanted = on.filter((m: any) => (!o.mailboxIds || o.mailboxIds.includes(m.id))
     && (!o.emails || o.emails.includes(String(m.email).toLowerCase())));
   const out: Record<string, any> = {};
   // Check the stalest mailbox first so a large mailbox cannot always take
@@ -304,7 +360,7 @@ export async function quickSync(o: { mailboxIds?: string[]; emails?: string[]; s
     const last = Date.parse(mb.last_checked_at || '') || 0;
     if (Date.now() - last < minGap) { out[mb.email] = 'fresh'; continue; }
     try {
-      const r = await withMailboxLease(mb.id, () => syncMailbox(mb, deadline, { quick: true }));
+      const r = await withMailboxLease(mb.id, () => syncMailbox(mb, deadline, { quick: true, boxes }));
       out[mb.email] = r ? { status: r.status, imported: r.imported, checked: r.checked } : 'busy';
     } catch (e: any) { out[mb.email] = { status: 'error', message: String(e?.message || e).slice(0, 200) }; }
   }
@@ -346,7 +402,7 @@ export async function runTick() {
     for (const mb of ordered) {
       if (Date.now() + 10_000 >= deadline) break;
       try {
-        const result = await withMailboxLease(mb.id, () => syncMailbox(mb, deadline));
+        const result = await withMailboxLease(mb.id, () => syncMailbox(mb, deadline, { boxes: all.map((m: any) => m.id) }));
         if (!result) { out.mailboxes[mb.email] = { status: 'busy', imported: 0 }; continue; }
         out.synced[mb.email] = result.imported;
         out.mailboxes[mb.email] = result;
@@ -360,6 +416,8 @@ export async function runTick() {
     out.remaining = Math.max(0, all.length - Object.keys(out.mailboxes).length);
     // Gmail push (optional): keep each mailbox's watch alive. Never blocks syncing.
     try { out.push = await (await import('./gmail-push')).renewWatches(db); } catch (e: any) { console.error('gmail push renewal failed', e?.message); }
+    // Tell an admin (optional) when a mailbox has stopped syncing. Never blocks syncing.
+    try { out.alerts = await (await import('./sync-alerts')).checkMailboxes(db); } catch (e: any) { console.error('sync alert failed', e?.message); }
     return out;
   } finally {
     try { await releaseSyncLease(db, lease); }

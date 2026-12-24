@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import type { supabaseAdmin } from './supabase/server';
 import type { SyncState } from './sync-engine';
 
@@ -61,6 +61,46 @@ export const MAILBOX_LEASE_MS = 90_000;
 export const mailboxLockKey = (id: string) => `gmail_sync:lock:${id}`;
 export const acquireMailboxLease = (db: DB, id: string) => acquireLease(db, mailboxLockKey(id), MAILBOX_LEASE_MS);
 export const releaseMailboxLease = (db: DB, id: string, value: string) => releaseLease(db, mailboxLockKey(id), value);
+
+// The same email can reach two connected mailboxes (a client writes to both). They sync
+// independently, so "is it already shown?" and "save it" must happen as one step per email.
+// A fixed number of lock rows, picked by the email's Message-ID.
+const MESSAGE_LOCKS = 64;
+const MESSAGE_LOCK_MS = 20_000;
+export async function lockMessage(db: DB, rfcId: string, waitMs = 6_000): Promise<() => Promise<void>> {
+  const key = `gmail_sync:message_lock:${createHash('sha256').update(rfcId).digest()[0] % MESSAGE_LOCKS}`;
+  const until = Date.now() + waitMs;
+  for (let tries = 0; ; tries++) {
+    const lease = await acquireLease(db, key, MESSAGE_LOCK_MS);
+    if (lease) {
+      let open = true;
+      return async () => {
+        if (!open) return;
+        open = false;
+        try { await releaseLease(db, key, lease); }
+        catch (e: any) { console.error('Could not release message lock (it will expire)', e?.message); }
+      };
+    }
+    // Counts as a temporary problem: the email is simply tried again on a later run.
+    if (Date.now() >= until || tries > 200) throw Object.assign(new Error('Timeout waiting for another mailbox to save the same email.'), { code: 'ETIMEDOUT' });
+    await new Promise(r => setTimeout(r, 40 + Math.random() * 80));
+  }
+}
+
+// Emails Kaarbon looked at and deliberately did not save (already shown from another
+// mailbox, a copy of our own email). Remembered so they are not downloaded on every run.
+// Forgotten when a mailbox is switched on or off, because that changes what is shown.
+const MAX_SKIPPED = 2_000;
+const skippedKey = (id: string) => `gmail_sync:skipped:${id}`;
+export async function loadSkipped(db: DB, mailboxId: string, boxes: string): Promise<Set<string>> {
+  try {
+    const saved = JSON.parse(await readSetting(db, skippedKey(mailboxId)) || '{}');
+    return new Set(saved.boxes === boxes && Array.isArray(saved.ids) ? saved.ids : []);
+  } catch { return new Set(); }   // only a shortcut: without it the emails are looked at again
+}
+export function saveSkipped(db: DB, mailboxId: string, boxes: string, ids: Set<string>) {
+  return writeSetting(db, skippedKey(mailboxId), JSON.stringify({ boxes, ids: Array.from(ids).slice(-MAX_SKIPPED) }));
+}
 
 // Firm-wide mail choices (Settings → Mail). Defaults match Karbon.
 export type MailPrefs = { automated: 'triage' | 'low'; sentFromGmail: 'triage' | 'sent' };

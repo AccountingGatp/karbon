@@ -96,7 +96,8 @@ Do this while signed in with your **Workspace admin** account.
    | `ALLOWED_MAILBOX_DOMAINS` | optional: other domains whose mailboxes may be connected, comma separated (see below) |
    | `APP_URL` | your Vercel address, no trailing slash |
    | `CRON_SECRET` | a long random string (40+ characters) |
-   | `INITIAL_SYNC_DAYS` | `30` |
+   | `INITIAL_SYNC_DAYS` | `30`. Raise it later (for example `90`) and redeploy to bring in older mail; imported conversations appear in Triage |
+   | `SYNC_ALERT_EMAIL` | optional: who gets an email when a mailbox stops syncing, comma separated |
 | `NEXT_PUBLIC_APP_NAME` | `Kaarbon` (change here to rename the app) |
 | `NEXT_PUBLIC_FIRM_NAME` | `Gatp Solutions` (shown on the sign-in page) |
 
@@ -155,6 +156,9 @@ Kaarbon sorts every email into a client automatically, so one shared mailbox doe
 - **Triage checks Gmail itself** when someone opens it and every minute while it is open, so new mail shows within about a minute. The line next to the assignee filter says **Live · checked 1 minute ago**. If it turns red (*Not synced for …*), click it to see the problem in Settings.
 - **Settings → Mailboxes** shows **Last checked** for each mailbox (red after 15 minutes without a check) and the import progress.
 - **Latest mail first:** every check (the one-minute job, Triage's one-minute check and Gmail push) starts with the newest 100 emails in Gmail and brings in any that are missing, before anything else. So the newest email always shows, even while a big first import is still running.
+- **Daily check for missed mail:** once a day Kaarbon compares the last 7 days of Gmail with what it has saved and imports anything missing. Settings shows *Checking for missed mail* while it runs. The first check covers the whole import period (`INITIAL_SYNC_DAYS`).
+- **Not spam:** an email moved out of Spam or Trash in Gmail is imported at that point.
+- **Alert email (optional):** set `SYNC_ALERT_EMAIL` in Vercel and redeploy. If a mailbox has not reached Gmail for about 30 minutes, those people get an email, repeated once a day until it is fixed. It is sent from another connected mailbox that still works, so it needs at least two. It cannot warn you if the background job itself is not running.
 - **Settings → Mail** (admins), for everyone:
   - **Automatic mail:** *Show in Triage with an FYI tag* (like Karbon) or *Move to Low priority*. **Move automatic mail already in Low priority back to Triage** fixes older mail in one click.
   - **Mail sent straight from Gmail** (not from Kaarbon): *Show in Triage (read)* (like Karbon) or *Sent only*.
