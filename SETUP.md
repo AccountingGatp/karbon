@@ -99,7 +99,7 @@ Do this while signed in with your **Workspace admin** account.
    | `INITIAL_SYNC_DAYS` | `30`. Raise it later (for example `90`) and redeploy to bring in older mail; imported conversations appear in Triage |
    | `SYNC_ALERT_EMAIL` | optional: who gets an email when a mailbox stops syncing, comma separated |
 | `NEXT_PUBLIC_APP_NAME` | `Kaarbon` (change here to rename the app) |
-| `NEXT_PUBLIC_FIRM_NAME` | `Gatp Solutions` (shown on the sign-in page) |
+| `NEXT_PUBLIC_FIRM_NAME` | `Gatp Solutions` (shown under the app name and on the sign-in page) |
 
 4. Click **Deploy**. When it finishes, note the address (for example `https://kaarbon-yourfirm.vercel.app`).
 5. If that address differs from what you used, update `APP_URL` in Vercel, the redirect URI in Google (step 2.4) and the URLs in Supabase (step 3.2), then **Redeploy**.
@@ -138,6 +138,7 @@ The **Sync now** button in Settings runs the same job on demand.
 
 Kaarbon sorts every email into a client automatically, so one shared mailbox doesn't become one big pile:
 
+- **Sidebar:** **Triage** opens to your mailboxes, and the chosen mailbox shows its own folders (Later, Low priority, Scheduled, Sent, Cleared). When you go to Work, Contacts or another page, Triage closes by itself. The small arrow opens or closes it by hand. **Groups** work the same way: one group is open at a time. Pin a group with its star to keep it on top (saved in your own browser). Groups with no mail in Triage are tucked away at the end of the list.
 - **Clients in the sidebar:** each client with mail in Triage is listed with its own count. Click it to see only that client's mail, from any mailbox.
 - **Client groups in the sidebar:** groups you create in **Contacts → Client groups** appear at the top of the Clients section, with one total. Click a group to see the mail of all its clients together, or expand it to open one client. A person in a group counts for the client they work at. In Contacts, an open group also has an **Open emails in Triage** link.
 - **Find client or group:** with more than a few clients, a search box appears above the list, and the list scrolls on its own so the sidebar stays tidy.

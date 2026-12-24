@@ -879,3 +879,78 @@ ol.how li b{color:var(--ink);font-size:15px}
 .livebar a{color:inherit}
 .livebar-sub{color:var(--mu);opacity:.85}
 @media (max-width:700px){.livebar-sub{display:none}}
+
+/* ---- Sidebar sections: Triage > mailbox > folders, groups, contacts ---- */
+.sb-fold{display:grid;grid-template-rows:0fr;visibility:hidden;flex:none;transition:grid-template-rows .2s ease,visibility .2s}
+.sb-fold.open{grid-template-rows:1fr;visibility:inherit}
+.sb-fold>div{min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:2px}
+.sb-sec{position:relative;flex:none}
+.sb-sec .navlink{padding-right:36px!important}
+.sb-sec .sb-caret{position:absolute;right:6px;top:6px;margin:0}
+.sb-sec.open .navlink.sec{font-weight:600}
+.side nav .cnt{color:var(--mu);font-size:13px;font-weight:500;font-variant-numeric:tabular-nums;flex:none}
+.side nav .navlink.on .cnt{color:inherit}
+.side nav .navlink.hot:not(.asgme) .cnt{color:var(--rd);font-weight:600}
+.side nav .navlink.mbox{min-height:36px;margin-left:24px;padding:0 10px 0 8px;gap:9px;justify-content:flex-start;font-size:14.5px}
+.side nav .navlink.mbox .lbl{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mbox .av2{width:20px;height:20px;font-size:10.5px}
+.mbox .av2.all{background:var(--sbh);color:var(--mu)}.mbox .av2.all .i{width:12px;height:12px}
+.sb-folders{margin:2px 0 4px 41px;padding-left:9px;border-left:1px solid var(--ln);display:flex;flex-direction:column;gap:1px}
+#sb-contacts .sb-folders{margin-left:18px;padding-left:12px}
+.side nav .navlink.fold{min-height:32px;padding:0 10px 0 8px;font-size:14px;font-weight:400}
+.side nav .navlink.fold.on{font-weight:600}
+.side nav .navlink.fold .lbl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side nav button.sb-head{display:flex;align-items:center;justify-content:flex-start;gap:6px;min-height:32px;margin-top:6px;padding:0 10px 0 9px;border-radius:8px;width:100%;color:var(--mu);font-size:12.5px;font-weight:600;flex:none}
+.side nav button.sb-head:hover{background:var(--sbh)}
+.sb-head .i{width:13px;height:13px;transition:transform .2s}.sb-head .i.rot{transform:rotate(90deg)}
+.sb-head .cnt{margin-left:auto}
+.sb-list{position:relative;max-height:min(42vh,400px)}
+.sb-grow{position:relative}
+.sb-grow .sb-caret{position:absolute;left:0;top:4px;width:24px;margin:0;z-index:1}
+.side nav .navlink.gname{font-size:14px;font-weight:500;padding-right:10px}
+.gname .av2.sq{border-radius:6px}
+.sb-group.open .navlink.gname{font-weight:600}
+.sb-pin{position:absolute;right:5px;top:4px;width:28px;height:28px;min-height:28px;padding:0;border:0;border-radius:6px;display:grid;place-items:center;background:var(--sbh);color:var(--mu);opacity:0}
+.sb-pin .i{width:14px;height:14px}
+.sb-pin.on{color:#d97706}.sb-pin.on .i{fill:currentColor}
+.sb-pin:focus-visible{opacity:1}
+@media(hover:hover){.sb-grow:hover .sb-pin{opacity:1}.sb-grow:hover .gname .cnt{visibility:hidden}}
+.sb-pin.on{opacity:1;background:none}.side nav .sb-grow:has(.sb-pin.on) .navlink.gname{padding-right:34px}
+.side nav .sb-grow:has(.sb-pin.on):hover .gname .cnt{visibility:visible}
+@media(hover:none){.sb-pin{opacity:.55;background:none}.side nav .sb-grow .navlink.gname{padding-right:34px}}
+.sb-gsub{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 10px 2px 8px;font-size:11.5px;font-weight:600;color:var(--mu)}
+.sb-gsub span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb-gsub a{text-decoration:none;font-size:11.5px;flex:none}.sb-gsub a:hover{text-decoration:underline}
+.side nav .sb-gbody .navlink.sb-member{min-height:32px;padding:2px 10px 2px 8px;gap:8px;font-size:13.5px;font-weight:400}
+.side nav .sb-gbody .navlink.sb-member.on{font-weight:600}
+.sb-gbody .sb-member .av2{width:20px;height:20px;min-width:20px}
+.sb-gbody .sb-none{padding:4px 8px 6px;font-size:12.5px}
+.sb-ghead{display:flex;align-items:center;gap:2px;margin-top:8px;padding-right:4px}
+.side nav .sb-ghead button.sb-head{margin:0;flex:1;width:auto}
+.sb-head .cnt{margin-left:0;background:var(--sbh);border-radius:99px;padding:0 7px;font-size:11.5px!important;line-height:18px}
+.sb-gadd{display:grid;place-items:center;width:28px;height:28px;border-radius:6px;color:var(--mu);flex:none}
+.sb-gadd:hover{background:var(--sbh);color:var(--ink)}
+.side nav button.sb-quiet{justify-content:flex-start;min-height:32px;margin-left:24px;padding:0 8px;font-size:12.5px;font-weight:500;color:var(--mu);border-radius:8px}
+.side nav button.sb-quiet:hover{background:var(--sbh);color:var(--ink)}
+.side nav{scrollbar-width:thin}
+.sb-tree,.sb-pages{display:flex;flex-direction:column;gap:2px;flex:none}
+/* Tall enough: Triage scrolls by itself and the other pages always stay in view. */
+@media(min-height:700px){
+ .side nav.sb-nav{overflow:hidden}
+ .sb-tree{flex:0 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+ .sb-pages{padding-top:6px;margin-top:4px;border-top:1px solid var(--ln);gap:0}
+ .side nav .sb-pages .navlink:not(.fold){min-height:34px}
+ .sb-pages .sb-sec .sb-caret{top:3px}
+ .sb-list{max-height:none;overflow:visible}
+}
+@media(min-width:761px){.shell.col .sb-fold,.shell.col .sb-caret{display:none}.shell.col .sb-sec .navlink{padding:0!important}}
+@media(max-width:760px){.sb-list{max-height:none}}
+
+/* Brand: app name with the firm's name under it, lined up with the mark. */
+.sb-top{padding:2px 6px 12px;margin-bottom:8px;border-bottom:1px solid var(--ln)}
+.sb-brand .sb-names{display:flex;flex-direction:column;justify-content:center;line-height:1.2;min-width:0;overflow:visible}
+.sb-names b,.sb-names small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb-names b{font-size:17px;font-weight:700;letter-spacing:-.01em}
+.sb-names small{font-size:12.5px;font-weight:500;letter-spacing:0;color:var(--mu)}
+@media(min-width:761px){.shell.col .sb-brand .sb-names{display:none}}
+@media(min-width:761px){.shell:not(.col){grid-template-columns:272px minmax(0,1fr)}}
