@@ -10,6 +10,7 @@ import Mark from './Mark';
 import { groupMatchesSearch, groupSelection, type TriageGroup } from '@/lib/triage-groups';
 import { arrangeGroups, countText, mailboxNames, openMailbox, sectionOpen } from '@/lib/sidebar';
 import Compose, { type ComposeOpts } from './Compose';
+import GlobalSearch from './GlobalSearch';
 
 type Ctx = {
   me: any; people: any[]; counts: any; refreshCounts: () => void; toast: (t: string) => void; q: string;
@@ -24,7 +25,7 @@ const AppCtx = createContext<Ctx>({
 });
 export const useApp = () => useContext(AppCtx);
 
-const TITLES: [string, string][] = [['/requests', 'Requests'], ['/help', 'Help'], ['/week', 'My week'], ['/work', 'Work'], ['/contacts', 'Contacts'], ['/settings', 'Settings']];
+const TITLES: [string, string][] = [['/search', 'Search'],['/requests', 'Requests'], ['/help', 'Help'], ['/week', 'My week'], ['/work', 'Work'], ['/contacts', 'Contacts'], ['/settings', 'Settings']];
 const BOX_FOLDERS = ['later', 'low', 'scheduled', 'sent', 'cleared'];
 
 // A part of the sidebar that opens and closes smoothly. Closed parts cannot be focused.
@@ -407,11 +408,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           <div className="ph">
             <button className="sb-ic mobonly" onClick={() => setMobOpen(true)} aria-label="Open menu"><Ic k="menu" /></button>
             <h1>{title}</h1>
-            <label className="srch">
-              <Ic k="search" />
-              <input ref={search} type="search" placeholder="Search emails, contacts and work…" aria-label="Search" value={q} onChange={e => setQ(e.target.value)} />
-              <kbd>Ctrl K</kbd>
-            </label>
+            <GlobalSearch value={q} onChange={setQ} inputRef={search} mailboxIds={enabled.map(m=>m.id)} ready={Boolean(me) && mailboxesReady}/>
             <div className="ph-r">
               <button className="pri newmail" onClick={() => compose()} title="New email (c)"><Ic k="mail" /><span>New email</span></button>
               <Link className="sb-ic" href="/work?new=1" title="New work" aria-label="New work"><Ic k="plus" /></Link>

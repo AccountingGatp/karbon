@@ -1,10 +1,11 @@
 'use client';
-import { Suspense, useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { sb } from '@/lib/supabase/client';
 import { STATUSES } from '@/lib/templates';
 import { useApp } from '@/components/Shell';
-import { Ic } from '@/components/icons';
+import { Av, Ic } from '@/components/icons';
 import CreateWork from '@/components/CreateWork';
 
 const fd = (s?: string) => (s ? new Date(s + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : 'No date');
@@ -14,33 +15,59 @@ const addMonths = (s: string, m: number) => { const d = new Date(s + 'T00:00'); 
 function Work() {
   const { people, toast, q, me } = useApp();
   const wsp = useSearchParams();
+  const router = useRouter();
+  const clientId = wsp.get('client');
   const openId = wsp.get('open');
   const wantNew = wsp.get('new');
   const [items, setItems] = useState<any[]>([]);
   const [clients, setClients] = useState<any[]>([]);
+  const [client, setClient] = useState<{id:string;name:string}|null>(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  const [clientError,setClientError]=useState('');
+  const detailRequest=useRef(0);
+  const request = useRef(0);
   const [who, setWho] = useState('all');
   const [open, setOpen] = useState<string | null>(openId);
   const [tasks, setTasks] = useState<any[]>([]);
   const [mails, setMails] = useState<any[]>([]);
   const [mk, setMk] = useState(false);
-  useEffect(() => { if (wantNew) setMk(true); }, [wantNew]);
+  useEffect(() => { setWho('all'); }, [clientId]);
+  useEffect(() => { setOpen(openId); setMk(Boolean(wantNew)); }, [clientId, openId, wantNew]);
+  const closeDetail=()=>{setOpen(null);if(openId){const p=new URLSearchParams(wsp.toString());p.delete('open');router.replace('/work'+(p.size?'?'+p.toString():''));}};
+  const closeCreate=()=>{setMk(false);if(wantNew){const p=new URLSearchParams(wsp.toString());p.delete('new');router.replace('/work'+(p.size?'?'+p.toString():''));}};
   const [newTask, setNewTask] = useState('');
 
   const load = useCallback(async () => {
-    const { data } = await sb().from('work_items').select('*, clients(name), work_tasks(done)').order('due_date', { nullsFirst: false });
-    setItems(data || []);
-  }, []);
-  useEffect(() => { load(); sb().from('clients').select('id,name').order('name').then(({ data }: any) => setClients(data || [])); }, [load]);
+    const token=++request.current;
+    let query=sb().from('work_items').select('*, clients(name), work_tasks(done)').order('due_date',{nullsFirst:false}).order('id');
+    if(clientId)query=query.eq('client_id',clientId);
+    const rows:any[]=[];
+    let err='';
+    for(let from=0;;from+=500){
+      const {data,error}=await query.range(from,from+499);
+      if(token!==request.current)return;
+      if(error){err=error.message||'Could not load work.';break}
+      rows.push(...(data||[]));
+      if((data||[]).length<500)break;
+    }
+    if(token!==request.current)return;
+    setItems(rows);setError(err);setBusy(false);
+  },[clientId]);
+  useEffect(()=>{setItems([]);setBusy(true);setError('');load();return()=>{request.current++}},[load]);
+  useEffect(()=>{let alive=true;sb().from('clients').select('id,name').order('name').then(({data}:any)=>{if(alive)setClients(data||[])});return()=>{alive=false}},[]);
+  useEffect(()=>{let alive=true;setClient(null);setClientError('');if(clientId)sb().from('clients').select('id,name').eq('id',clientId).maybeSingle().then(({data,error}:any)=>{if(alive){setClient(data||null);if(error||!data)setClientError(error?.message||'Client not found.')}});return()=>{alive=false}},[clientId]);
   const loadTasks = useCallback(async (id: string) => {
+    const token=++detailRequest.current;
     const [t, m] = await Promise.all([
       sb().from('work_tasks').select('*').eq('work_id', id).order('position'),
       sb().from('threads').select('id,subject,last_message_at,folder').eq('work_id', id)
     ]);
-    setTasks(t.data || []); setMails(m.data || []);
+    if(token===detailRequest.current){setTasks(t.data || []); setMails(m.data || []);}
   }, []);
-  useEffect(() => { if (open) loadTasks(open); }, [open, loadTasks]);
+  useEffect(() => { setTasks([]);setMails([]);if (open) loadTasks(open);return()=>{detailRequest.current++}; }, [open, loadTasks]);
 
-  const w = items.find(x => x.id === open);
+  const w = items.find(x => x.id === open && (!clientId || x.client_id===clientId));
   const setStatus = async (item: any, s: string) => {
     await sb().from('work_items').update({ status: s }).eq('id', item.id);
     if (s === 'done') {
@@ -66,17 +93,22 @@ function Work() {
     load();
   };
 
-  const shown = items.filter(x => (who === 'all' || x.assignee === who) && (!q || (x.title + ' ' + (x.clients?.name || '')).toLowerCase().includes(q.toLowerCase())));
+  const shown = items.filter(x => (!clientId || x.client_id === clientId) && (who === 'all' || (who==='unassigned'?!x.assignee:x.assignee === who)) && (!q || (x.title + ' ' + (x.clients?.name || '')).toLowerCase().includes(q.toLowerCase())));
   const pname = (id: string) => people.find(p => p.id === id)?.full_name || 'Unassigned';
   const ini = (id: string) => pname(id).split(' ').map((s: string) => s[0]).join('');
 
   return (
     <div className="work-page">
+      {clientId&&<div className="client-work-header">
+        <div className="client-work-title"><Link href="/work" className="client-work-back" aria-label="All work" title="All work">←</Link><Av name={client?.name||'Client'} square/><div><h2>{client?.name||'Client work'}</h2><p className="mu sm">{busy?'Loading work…':items.length+' work items · '+items.filter(x=>!x.assignee).length+' unassigned'}</p></div></div>
+        <div className="client-work-nav" aria-label="Client navigation"><span aria-current="page">Work</span><Link href={'/contacts?c='+clientId}>Client details</Link><Link href={'/triage?f=inbox&cl='+clientId}>Triage</Link></div>
+      </div>}
+      {(error||clientError)&&<p className="err" role="alert">{error||clientError}</p>}
       <div className="top">
         <div><p className="mu">Drag cards between columns, or open one to update it.</p></div>
         <div className="btns" style={{ alignItems: 'end' }}>
-          <label style={{ width: 200 }}>Assignee<select value={who} onChange={e => setWho(e.target.value)}><option value="all">Everyone</option>{people.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select></label>
-          <button className="pri" onClick={() => setMk(true)}>New work</button>
+          <label style={{ width: 200 }}>Assignee<select value={who} onChange={e => setWho(e.target.value)}><option value="all">Everyone</option><option value="unassigned">Unassigned</option>{people.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select></label>
+          <button className="pri" disabled={Boolean(clientId&&!client)} onClick={() => setMk(true)}>New work</button>
         </div>
       </div>
       <div className="work-board" aria-label="Work board">
@@ -97,7 +129,7 @@ function Work() {
                   </article>
                 );
               })}
-              {!it.length && <p className="work-column-empty">No work items</p>}
+              {!it.length && <p className="work-column-empty">{busy?"Loading…":"No work items"}</p>}
               </div>
             </section>
           );
@@ -106,7 +138,7 @@ function Work() {
 
       {w && (
         <aside className="drawer">
-          <div className="btns" style={{ justifyContent: 'space-between' }}><span className="tag">{w.recurrence !== 'None' ? 'Repeats ' + w.recurrence.toLowerCase() : 'One-off'}</span><button onClick={() => setOpen(null)}>Close</button></div>
+          <div className="btns" style={{ justifyContent: 'space-between' }}><span className="tag">{w.recurrence !== 'None' ? 'Repeats ' + w.recurrence.toLowerCase() : 'One-off'}</span><button onClick={closeDetail}>Close</button></div>
           <h2 style={{ fontSize: 26, margin: '12px 0 4px' }}>{w.title}</h2>
           <p className="mu">{w.clients?.name || 'No client'}</p>
           <div className="g2" style={{ marginTop: 14 }}>
@@ -126,7 +158,7 @@ function Work() {
           </section>
         </aside>
       )}
-      {mk && <CreateWork clients={clients} onClose={() => setMk(false)} onDone={id => { setMk(false); load(); setOpen(id); }} />}
+      {mk && <CreateWork clients={client&&!clients.some(c=>c.id===client.id)?[client,...clients]:clients} initialClient={clientId||undefined} onClose={closeCreate} onDone={id => { setMk(false); load(); setOpen(id); if(wantNew||openId){const p=new URLSearchParams(wsp.toString());p.delete('new');p.set('open',id);router.replace('/work?'+p.toString());} }} />}
     </div>
   );
 }

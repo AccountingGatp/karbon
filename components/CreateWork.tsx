@@ -6,11 +6,11 @@ import { useApp } from './Shell';
 import { today } from './icons';
 
 // Creates a work item with a template checklist. If a thread is given, links the email to it.
-export default function CreateWork({ thread, clients, onClose, onDone }: { thread?: any; clients: any[]; onClose: () => void; onDone: (id: string) => void }) {
+export default function CreateWork({ thread, clients, initialClient, onClose, onDone }: { thread?: any; clients: any[]; initialClient?: string; onClose: () => void; onDone: (id: string) => void }) {
   const { me, people, toast } = useApp();
   const [k, setK] = useState('gst');
   const [title, setTitle] = useState(thread ? (thread.subject || '').replace(/^((re|fwd?):\s*)+/i, '') : '');
-  const [client, setClient] = useState(thread?.client_id || '');
+  const [client, setClient] = useState(thread?.client_id || initialClient || '');
   const [who, setWho] = useState(me?.id || '');
   const [due, setDue] = useState(today(7));
   const [rec, setRec] = useState(TEMPLATES.gst.recurrence);
@@ -36,7 +36,7 @@ export default function CreateWork({ thread, clients, onClose, onDone }: { threa
     <div className="modal" onClick={e => e.target === e.currentTarget && onClose()}>
       <form onSubmit={submit}>
         <h2 style={{ fontSize: 24 }}>New work</h2>
-        <label>Client<select value={client} onChange={e => setClient(e.target.value)}>
+        <label>Client<select disabled={Boolean(initialClient)} value={client} onChange={e => setClient(e.target.value)}>
           <option value="">No client</option>{clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select></label>
         <label>Template<select value={k} onChange={e => { setK(e.target.value); setRec(TEMPLATES[e.target.value].recurrence); }}>
