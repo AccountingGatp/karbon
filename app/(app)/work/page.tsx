@@ -7,7 +7,7 @@ import { STATUSES } from '@/lib/templates';
 import { useApp } from '@/components/Shell';
 import { Av, Ic } from '@/components/icons';
 import CreateWork from '@/components/CreateWork';
-import { groupProjects, readSop, writeSop, parseLegacySop, safeSopUrl, type SopLink, type Project } from '@/lib/work-projects';
+import { groupProjects, readSop, writeSop, parseLegacySop, safeSopUrl, taskCompletionStatus, type SopLink, type Project } from '@/lib/work-projects';
 
 const fd = (s?: string) => (s ? new Date(s + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : 'No date');
 const days = (s?: string) => (s ? Math.round((new Date(s + 'T00:00').getTime() - new Date(new Date().toDateString()).getTime()) / 864e5) : 99);
@@ -95,6 +95,8 @@ function Work() {
   const [projectId, setProjectId] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
   const movingRef = useRef(false);
+  const completionPending = useRef(new Set<string>());
+  const [completing, setCompleting] = useState<Set<string>>(() => new Set());
   const [createClient, setCreateClient] = useState<string | undefined>(undefined);
   const [open, setOpen] = useState<string | null>(openId);
   const [tasks, setTasks] = useState<any[]>([]);
@@ -151,6 +153,31 @@ function Work() {
       } else toast('Marked complete');
     } else toast('Moved to ' + STATUSES.find(x => x[0] === s)?.[1]);
     load(); if (open) loadTasks(open);
+  };
+  // The project checklist is a direct status toggle; unlike completing a job
+  // through its detail workflow it never creates a new recurring work item or
+  // changes the existing nested checklist/SOPs.
+  const toggleProjectTask = async (item: any, checked: boolean) => {
+    const status = taskCompletionStatus(item.status, checked);
+    if (status === item.status || completionPending.current.has(item.id)) return;
+    completionPending.current.add(item.id);
+    setCompleting(new Set(completionPending.current));
+    try {
+      const {data,error} = await sb().from('work_items').update({status})
+        .eq('id',item.id).eq('status',item.status).select('id,status').single();
+      if (error || !data) {
+        toast('Could not update task. Refresh and try again.');
+        await load(); return;
+      }
+      setItems(prev=>prev.map(x=>x.id===data.id?{...x,status:data.status}:x));
+      toast(checked?'Task marked complete':'Task reopened');
+      await load();
+    } catch {
+      toast('Could not update task. Please try again.');
+    } finally {
+      completionPending.current.delete(item.id);
+      setCompleting(new Set(completionPending.current));
+    }
   };
   const toggle = async (t: any) => {
     await sb().from('work_tasks').update({ done: !t.done }).eq('id', t.id);
@@ -251,8 +278,15 @@ function Work() {
         <p className="mu sm">Moving the project keeps individual task statuses and progress unchanged.</p>
         <section className="blk project-task-list">
           <div className="btns" style={{justifyContent:'space-between'}}><h3>Tasks ({project.items.length})</h3><button className="pri" onClick={()=>{setCreateClient(project.clientId);setMk(true);}}>+ Add task</button></div>
-          {project.items.map(x=><div className="project-task" key={x.id}>
-            <button className="project-task-title" onClick={()=>setOpen(x.id)}>{x.title} <span aria-hidden="true">›</span></button>
+          {project.items.map(x=><div className={'project-task'+(x.status==='done'?' project-task-completed':'')} key={x.id}>
+            <div className="project-task-check-row">
+              <label className="project-task-check" title={x.status==='done'?'Reopen task':'Mark task complete'}>
+                <input type="checkbox" checked={x.status==='done'} disabled={completing.has(x.id)}
+                  aria-label={(x.status==='done'?'Reopen ':'Complete ')+x.title}
+                  onChange={e=>void toggleProjectTask(x,e.currentTarget.checked)} />
+              </label>
+              <button className="project-task-title" onClick={()=>setOpen(x.id)}>{x.title} <span aria-hidden="true">›</span></button>
+            </div>
             <div className="project-task-meta"><span className="tag">{STATUSES.find(([k])=>k===x.status)?.[1]}</span><span>{pname(x.assignee)}</span><span>{fd(x.due_date)}</span></div>
             <SopEditor key={x.id} value={x.sop||''} save={v=>saveSop('work_items',x.id,v)}/>
           </div>)}

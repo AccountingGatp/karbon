@@ -1057,3 +1057,13 @@ main:has(> .work-page){overflow:hidden;padding-bottom:14px}
 .sop-actions{justify-content:flex-end}
 .sop-message{margin:0;font-size:12px;color:var(--mu)}
 @media(max-width:420px){.sop-link{align-items:flex-start;flex-direction:column;gap:3px}}
+
+/* Task completion controls: keep the checkbox separate from the detail button. */
+.project-task-check-row{display:flex;align-items:center;gap:8px;min-width:0}
+.project-task-check-row .project-task-title{flex:1;width:auto;min-width:0}
+.project-task-check{display:grid;place-items:center;flex:0 0 40px;width:40px;min-height:44px;margin:0;cursor:pointer;border:1px solid var(--ln);border-radius:7px;background:var(--pa)}
+.project-task-check input[type="checkbox"]{appearance:auto;width:21px;height:21px;min-height:21px;max-width:21px;padding:0;margin:0;accent-color:var(--co);cursor:pointer;flex:none}
+.project-task-check:focus-within{outline:2px solid var(--co);outline-offset:2px}
+.project-task-check:has(input:disabled){opacity:.6;cursor:wait}
+.project-task-completed .project-task-check{border-color:var(--gn)}
+.project-task-completed .project-task-title{color:var(--mu)}
