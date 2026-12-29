@@ -7,7 +7,7 @@ import { STATUSES } from '@/lib/templates';
 import { useApp } from '@/components/Shell';
 import { Av, Ic } from '@/components/icons';
 import CreateWork from '@/components/CreateWork';
-import { groupProjects, safeSopUrl, type Project } from '@/lib/work-projects';
+import { groupProjects, readSop, writeSop, parseLegacySop, safeSopUrl, type SopLink, type Project } from '@/lib/work-projects';
 
 const fd = (s?: string) => (s ? new Date(s + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : 'No date');
 const days = (s?: string) => (s ? Math.round((new Date(s + 'T00:00').getTime() - new Date(new Date().toDateString()).getTime()) / 864e5) : 99);
@@ -15,15 +15,62 @@ const addMonths = (s: string, m: number) => { const d = new Date(s + 'T00:00'); 
 
 function SopEditor({ value, save }: { value: string; save: (value: string) => Promise<boolean> }) {
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(value || '');
+  const [links, setLinks] = useState<SopLink[]>([]);
+  const [notes, setNotes] = useState('');
+  const [bulk, setBulk] = useState('');
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [message, setMessage] = useState('');
   const [saving, setSaving] = useState(false);
-  const url = safeSopUrl(value || '');
+  const saved = readSop(value || '');
+  const start = (add = false) => {
+    setLinks(add ? [...saved.links, {title:'',url:''}] : saved.links);
+    setNotes(saved.notes); setBulk(''); setBulkOpen(false); setMessage(''); setEditing(true);
+  };
+  const update = (i: number, patch: Partial<SopLink>) => setLinks(old => old.map((s,n)=>n===i?{...s,...patch}:s));
+  const importLinks = () => {
+    const parsed = parseLegacySop(bulk);
+    if (!parsed.links.length) { setMessage('Paste at least one valid HTTP or HTTPS link.'); return; }
+    const existing = new Set(links.map(s=>safeSopUrl(s.url)||s.url.trim()));
+    const added = parsed.links.filter(s=>{if(existing.has(s.url))return false;existing.add(s.url);return true;});
+    setLinks(old=>[...old.filter(s=>s.title.trim()||s.url.trim()),...added]);
+    if (parsed.notes) setNotes(old=>[old,parsed.notes].filter(Boolean).join('\n\n'));
+    setBulk(''); setBulkOpen(false); setMessage(added.length ? added.length+' SOP link(s) added. Save SOPs to keep them.' : 'These links are already in the list.');
+  };
   return <div className="task-sop">
-    {!editing ? <><div className="btns"><button type="button" onClick={() => { setDraft(value || ''); setEditing(true); }}>{value ? 'Edit SOP' : '+ Add SOP'}</button>{url && <a href={url} target="_blank" rel="noopener noreferrer">Open SOP ↗</a>}</div>
-    {value && !url && <p className="task-sop-copy">{value}</p>}</> :
-    <form onSubmit={async e => { e.preventDefault(); setSaving(true); try { if (await save(draft.trim())) setEditing(false); } finally { setSaving(false); } }}>
-      <label>SOP instructions or document link<textarea rows={4} value={draft} onChange={e => setDraft(e.target.value)} placeholder="Paste a document URL or enter the procedure" /></label>
-      <div className="btns"><button type="button" disabled={saving} onClick={() => setEditing(false)}>Cancel</button><button className="pri" disabled={saving}>{saving ? 'Saving…' : 'Save SOP'}</button></div>
+    {!editing ? <>
+      <div className="sop-head"><span className="sop-heading">SOPs{saved.links.length ? ' ('+saved.links.length+')' : ''}</span><div className="btns">
+        {!!value && <button type="button" onClick={()=>start()}>Edit SOPs</button>}
+        <button type="button" onClick={()=>start(true)}>+ Add SOP</button>
+      </div></div>
+      {saved.links.length>0 && <ul className="sop-list">{saved.links.map((s,i)=><li key={i}>
+        <span className="sop-doc-icon" aria-hidden="true">↗</span><a href={s.url} target="_blank" rel="noopener noreferrer" className="sop-link" title={s.url}><strong>{s.title}</strong><span>Open SOP ↗</span></a>
+      </li>)}</ul>}
+      {saved.notes && <p className="task-sop-copy">{saved.notes}</p>}
+    </> : <form className="sop-form" onSubmit={async e=>{
+      e.preventDefault(); setMessage('');
+      if (bulk.trim()) {setMessage('Import the pasted links before saving.');setBulkOpen(true);return;}
+      let next: string;
+      try { next=writeSop({links:links.filter(s=>s.title.trim()||s.url.trim()),notes}); }
+      catch(e) { setMessage(e instanceof Error?e.message:'Enter a valid link.'); return; }
+      setSaving(true);
+      try { if(await save(next))setEditing(false); else setMessage('Could not save. Your edits are still here.'); }
+      catch { setMessage('Could not save. Please try again.'); }
+      finally { setSaving(false); }
+    }}>
+      <div className="sop-head"><span className="sop-heading">Manage SOPs</span><button type="button" disabled={saving} onClick={()=>setBulkOpen(v=>!v)}>{bulkOpen?'Hide bulk paste':'Paste multiple links'}</button></div>
+      {bulkOpen && <div className="sop-bulk">
+        <label>Paste links with optional names<textarea rows={4} value={bulk} onChange={e=>setBulk(e.target.value)} placeholder={'MSO Fee - https://…\nReimbursement - https://…'} disabled={saving}/></label>
+        <div className="btns"><button type="button" disabled={saving||!bulk.trim()} onClick={importLinks}>Import links</button><button type="button" disabled={saving} onClick={()=>{setBulk('');setBulkOpen(false);setMessage('');}}>Clear paste</button></div>
+      </div>}
+      {links.map((s,i)=><div key={i} className="sop-edit-row">
+        <div className="sop-head"><strong>SOP {i+1}</strong><button type="button" disabled={saving} aria-label={'Remove SOP '+(i+1)} onClick={()=>setLinks(old=>old.filter((_,n)=>n!==i))}>Remove</button></div>
+        <label>SOP name<input value={s.title} onChange={e=>update(i,{title:e.target.value})} placeholder="e.g. MSO Fee" disabled={saving}/></label>
+        <label>Document link<input type="text" inputMode="url" value={s.url} onChange={e=>update(i,{url:e.target.value})} placeholder="https://docs.google.com/…" disabled={saving}/></label>
+      </div>)}
+      <button type="button" className="sop-add-row" disabled={saving} onClick={()=>setLinks(old=>[...old,{title:'',url:''}])}>+ Add another SOP</button>
+      <label>Additional instructions (optional)<textarea rows={3} value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Notes or procedure instructions" disabled={saving}/></label>
+      {message && <p className="sop-message" role="status">{message}</p>}
+      <div className="btns sop-actions"><button type="button" disabled={saving} onClick={()=>setEditing(false)}>Cancel</button><button className="pri" disabled={saving}>{saving?'Saving…':'Save SOPs'}</button></div>
     </form>}
   </div>;
 }

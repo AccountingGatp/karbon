@@ -1038,3 +1038,22 @@ main:has(> .work-page){overflow:hidden;padding-bottom:14px}
 .checklist-task{border-bottom:1px solid var(--ln);padding-bottom:6px}
 .checklist-task .chk{border:0}
 .checklist-task>.task-sop{margin-left:30px}
+
+/* Multiple SOP documents */
+.sop-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.sop-heading{font-weight:650;color:var(--mu);font-size:12px}
+.sop-list{list-style:none;margin:8px 0;padding:0;display:grid;gap:6px}
+.sop-list li{display:flex;align-items:center;gap:9px;border:1px solid var(--ln);border-radius:8px;padding:8px 10px;min-width:0;background:var(--pa)}
+.sop-doc-icon{display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:6px;background:var(--cd);color:var(--ac);font-weight:700}
+.sop-link{display:flex;flex:1;align-items:center;justify-content:space-between;gap:8px;min-width:0;color:var(--ac);text-decoration:none}
+.sop-link strong{font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.sop-link span{font-size:12px;white-space:nowrap;flex:none;color:#2563eb}
+.sop-link:hover{text-decoration:underline}
+.sop-form{display:grid;gap:10px;margin:8px 0}
+.sop-edit-row,.sop-bulk{display:grid;gap:8px;padding:10px;border:1px solid var(--ln);border-radius:8px;background:var(--pa)}
+.sop-form label{margin:0;font-size:12px;min-width:0}
+.sop-form input,.sop-form textarea{width:100%;min-width:0;font-size:13px}
+.sop-add-row{border-style:dashed;text-align:center;width:100%}
+.sop-actions{justify-content:flex-end}
+.sop-message{margin:0;font-size:12px;color:var(--mu)}
+@media(max-width:420px){.sop-link{align-items:flex-start;flex-direction:column;gap:3px}}
