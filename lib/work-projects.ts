@@ -94,3 +94,9 @@ export function writeSop(data: SopData): string {
   const notes=data.notes.trim();
   return links.length ? SOP_PREFIX+JSON.stringify({links,notes}) : notes;
 }
+
+/** Checking completes the work item; unchecking a completed item reopens it. */
+export function taskCompletionStatus(current: string, checked: boolean): string {
+  if (checked) return 'done';
+  return current === 'done' ? 'progress' : current;
+}
