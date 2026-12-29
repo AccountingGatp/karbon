@@ -7,10 +7,26 @@ import { STATUSES } from '@/lib/templates';
 import { useApp } from '@/components/Shell';
 import { Av, Ic } from '@/components/icons';
 import CreateWork from '@/components/CreateWork';
+import { groupProjects, safeSopUrl, type Project } from '@/lib/work-projects';
 
 const fd = (s?: string) => (s ? new Date(s + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : 'No date');
 const days = (s?: string) => (s ? Math.round((new Date(s + 'T00:00').getTime() - new Date(new Date().toDateString()).getTime()) / 864e5) : 99);
 const addMonths = (s: string, m: number) => { const d = new Date(s + 'T00:00'); d.setMonth(d.getMonth() + m); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+
+function SopEditor({ value, save }: { value: string; save: (value: string) => Promise<boolean> }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value || '');
+  const [saving, setSaving] = useState(false);
+  const url = safeSopUrl(value || '');
+  return <div className="task-sop">
+    {!editing ? <><div className="btns"><button type="button" onClick={() => { setDraft(value || ''); setEditing(true); }}>{value ? 'Edit SOP' : '+ Add SOP'}</button>{url && <a href={url} target="_blank" rel="noopener noreferrer">Open SOP ↗</a>}</div>
+    {value && !url && <p className="task-sop-copy">{value}</p>}</> :
+    <form onSubmit={async e => { e.preventDefault(); setSaving(true); try { if (await save(draft.trim())) setEditing(false); } finally { setSaving(false); } }}>
+      <label>SOP instructions or document link<textarea rows={4} value={draft} onChange={e => setDraft(e.target.value)} placeholder="Paste a document URL or enter the procedure" /></label>
+      <div className="btns"><button type="button" disabled={saving} onClick={() => setEditing(false)}>Cancel</button><button className="pri" disabled={saving}>{saving ? 'Saving…' : 'Save SOP'}</button></div>
+    </form>}
+  </div>;
+}
 
 function Work() {
   const { people, toast, q, me } = useApp();
@@ -28,19 +44,24 @@ function Work() {
   const detailRequest=useRef(0);
   const request = useRef(0);
   const [who, setWho] = useState('all');
+  const [view, setView] = useState<'projects' | 'tasks'>('projects');
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [moving, setMoving] = useState(false);
+  const movingRef = useRef(false);
+  const [createClient, setCreateClient] = useState<string | undefined>(undefined);
   const [open, setOpen] = useState<string | null>(openId);
   const [tasks, setTasks] = useState<any[]>([]);
   const [mails, setMails] = useState<any[]>([]);
   const [mk, setMk] = useState(false);
   useEffect(() => { setWho('all'); }, [clientId]);
-  useEffect(() => { setOpen(openId); setMk(Boolean(wantNew)); }, [clientId, openId, wantNew]);
+  useEffect(() => { setOpen(openId); setProjectId(null); setCreateClient(undefined); setMk(Boolean(wantNew)); }, [clientId, openId, wantNew]);
   const closeDetail=()=>{setOpen(null);if(openId){const p=new URLSearchParams(wsp.toString());p.delete('open');router.replace('/work'+(p.size?'?'+p.toString():''));}};
-  const closeCreate=()=>{setMk(false);if(wantNew){const p=new URLSearchParams(wsp.toString());p.delete('new');router.replace('/work'+(p.size?'?'+p.toString():''));}};
+  const closeCreate=()=>{setMk(false);setCreateClient(undefined);if(wantNew){const p=new URLSearchParams(wsp.toString());p.delete('new');router.replace('/work'+(p.size?'?'+p.toString():''));}};
   const [newTask, setNewTask] = useState('');
 
   const load = useCallback(async () => {
     const token=++request.current;
-    let query=sb().from('work_items').select('*, clients(name), work_tasks(done)').order('due_date',{nullsFirst:false}).order('id');
+    let query=sb().from('work_items').select('*, clients(name, project_status), work_tasks(done)').order('due_date',{nullsFirst:false}).order('id');
     if(clientId)query=query.eq('client_id',clientId);
     const rows:any[]=[];
     let err='';
@@ -69,13 +90,15 @@ function Work() {
 
   const w = items.find(x => x.id === open && (!clientId || x.client_id===clientId));
   const setStatus = async (item: any, s: string) => {
-    await sb().from('work_items').update({ status: s }).eq('id', item.id);
+    if (item.status === s) return;
+    const {error} = await sb().from('work_items').update({ status: s }).eq('id', item.id).select('id').single();
+    if(error) return toast('Could not move task: ' + error.message);
     if (s === 'done') {
       await sb().from('work_tasks').update({ done: true }).eq('work_id', item.id);
       const m = ({ Monthly: 1, Quarterly: 3, Yearly: 12 } as any)[item.recurrence];
       if (m && item.due_date) {
-        const { data: nx } = await sb().from('work_items').insert({ title: item.title, client_id: item.client_id, template: item.template, assignee: item.assignee, due_date: addMonths(item.due_date, m), recurrence: item.recurrence, created_by: me.id }).select().single();
-        const { data: ts } = await sb().from('work_tasks').select('title,position').eq('work_id', item.id);
+        const { data: nx } = await sb().from('work_items').insert({ title: item.title, client_id: item.client_id, template: item.template, assignee: item.assignee, due_date: addMonths(item.due_date, m), recurrence: item.recurrence, sop: item.sop || '', created_by: me.id }).select().single();
+        const { data: ts } = await sb().from('work_tasks').select('title,position,sop').eq('work_id', item.id);
         if (nx && ts?.length) await sb().from('work_tasks').insert(ts.map((t: any) => ({ ...t, work_id: nx.id })));
         toast(`Completed. Next ${item.recurrence.toLowerCase()} job due ${fd(nx?.due_date)}`);
       } else toast('Marked complete');
@@ -94,51 +117,104 @@ function Work() {
   };
 
   const shown = items.filter(x => (!clientId || x.client_id === clientId) && (who === 'all' || (who==='unassigned'?!x.assignee:x.assignee === who)) && (!q || (x.title + ' ' + (x.clients?.name || '')).toLowerCase().includes(q.toLowerCase())));
+  const projects = groupProjects(items);
+  const visibleIds = new Set(shown.map(x => x.id));
+  const shownProjects = projects.filter(project => project.items.some(x => visibleIds.has(x.id)));
+  const project = projects.find(x => x.clientId === projectId);
+  const setProjectStatus = async (p: Project<any>, status: string) => {
+    if (movingRef.current || status === p.status) return;
+    movingRef.current = true; setMoving(true);
+    try {
+      const {error} = await sb().from('clients').update({project_status:status}).eq('id',p.clientId).select('id').single();
+      if (error) return toast('Could not move project: ' + error.message);
+      setItems(prev => prev.map(x=>x.client_id===p.clientId ? {...x, clients:{...x.clients, project_status:status}} : x));
+      toast(p.title + ' moved to ' + STATUSES.find(x=>x[0]===status)?.[1]);
+      await load();
+    } finally { movingRef.current = false; setMoving(false); }
+  };
+  const saveSop = async (table: 'work_items' | 'work_tasks', id: string, value: string) => {
+    const {error} = await sb().from(table).update({sop:value}).eq('id',id).select('id').single();
+    if(error) { toast('Could not save SOP: ' + error.message); return false; }
+    if(table==='work_items') setItems(prev=>prev.map(x=>x.id===id?{...x,sop:value}:x));
+    else setTasks(prev=>prev.map(x=>x.id===id?{...x,sop:value}:x));
+    toast('SOP saved');
+    return true;
+  };
   const pname = (id: string) => people.find(p => p.id === id)?.full_name || 'Unassigned';
   const ini = (id: string) => pname(id).split(' ').map((s: string) => s[0]).join('');
 
   return (
     <div className="work-page">
       {clientId&&<div className="client-work-header">
-        <div className="client-work-title"><Link href="/work" className="client-work-back" aria-label="All work" title="All work">←</Link><Av name={client?.name||'Client'} square/><div><h2>{client?.name||'Client work'}</h2><p className="mu sm">{busy?'Loading work…':items.length+' work items · '+items.filter(x=>!x.assignee).length+' unassigned'}</p></div></div>
+        <div className="client-work-title"><Link href="/work" className="client-work-back" aria-label="All work" title="All work">←</Link><Av name={client?.name||'Client'} square/><div><h2>{client?.name||'Client work'}</h2><p className="mu sm">{busy?'Loading work…':items.length+' tasks · '+items.filter(x=>!x.assignee).length+' unassigned'}</p></div></div>
         <div className="client-work-nav" aria-label="Client navigation"><span aria-current="page">Work</span><Link href={'/contacts?c='+clientId}>Client details</Link><Link href={'/triage?f=inbox&cl='+clientId}>Triage</Link></div>
       </div>}
       {(error||clientError)&&<p className="err" role="alert">{error||clientError}</p>}
       <div className="top">
-        <div><p className="mu">Drag cards between columns, or open one to update it.</p></div>
+        <div className="work-view-toggle" role="group" aria-label="Work view">
+          <button className={view==='projects'?'pri':''} aria-pressed={view==='projects'} onClick={()=>setView('projects')}>Projects</button>
+          <button className={view==='tasks'?'pri':''} aria-pressed={view==='tasks'} onClick={()=>setView('tasks')}>Tasks</button>
+        </div>
         <div className="btns" style={{ alignItems: 'end' }}>
           <label style={{ width: 200 }}>Assignee<select value={who} onChange={e => setWho(e.target.value)}><option value="all">Everyone</option><option value="unassigned">Unassigned</option>{people.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select></label>
-          <button className="pri" disabled={Boolean(clientId&&!client)} onClick={() => setMk(true)}>New work</button>
+          <button className="pri" disabled={Boolean(clientId&&!client)} onClick={() => {setCreateClient(undefined);setMk(true);}}>New work</button>
         </div>
       </div>
       <div className="work-board" aria-label="Work board">
         {STATUSES.map(([k, l]) => {
-          const it = shown.filter(x => x.status === k);
+          const it = shown.filter(x => x.status === k && (view==='tasks' || !x.client_id));
+          const grouped = view==='projects' ? shownProjects.filter(x=>x.status===k) : [];
           return (
-            <section key={k} className="work-column" aria-labelledby={`work-column-${k}`} onDragOver={e => e.preventDefault()} onDrop={e => { const it2 = items.find(x => x.id === e.dataTransfer.getData('text/plain')); if (it2 && it2.status !== k) setStatus(it2, k); }}>
-              <h3 id={`work-column-${k}`} className="work-column-heading"><span>{l}</span><span className="work-column-count">{it.length}</span></h3>
+            <section key={k} className="work-column" aria-labelledby={`work-column-${k}`} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); const id=e.dataTransfer.getData('text/plain'); const p=projects.find(x=>x.key===id); if(p && view==='projects') { void setProjectStatus(p,k); return; } const it2=items.find(x=>x.id===id); if(it2 && it2.status!==k && (view==='tasks'||!it2.client_id)) void setStatus(it2,k); }}>
+              <h3 id={`work-column-${k}`} className="work-column-heading"><span>{l}</span><span className="work-column-count">{it.length + grouped.length}</span></h3>
               <div className="work-column-list" tabIndex={0} role="region" aria-label={`${l} work items`}>
+              {grouped.map(p=>{
+                const completed=p.items.filter(x=>x.status==='done').length;
+                const waiting=p.items.filter(x=>x.status==='waiting').length;
+                return <article key={p.key} className="card project-card" draggable={!moving} onDragStart={e=>{e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',p.key);}} onClick={()=>{setOpen(null);setProjectId(p.clientId);}} tabIndex={0} role="button" onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setOpen(null);setProjectId(p.clientId);}}}>
+                  <div className="project-card-title"><Av name={p.title} square/><b>{p.title}</b></div>
+                  <span className="mu sm">{p.items.length} tasks{waiting ? ' · '+waiting+' waiting' : ''}</span>
+                  <span className="pg"><i style={{width:completed/p.items.length*100+'%'}}/></span>
+                  <span className="meta"><span>{completed}/{p.items.length} completed</span><span className="project-open">Open project ›</span></span>
+                </article>;
+              })}
               {it.map(x => {
                 const dn = (x.work_tasks || []).filter((t: any) => t.done).length, tot = (x.work_tasks || []).length;
                 const d = days(x.due_date);
                 return (
-                  <article key={x.id} className="card" draggable onDragStart={e => e.dataTransfer.setData('text/plain', x.id)} onClick={() => setOpen(x.id)} tabIndex={0} role="button" onKeyDown={e => e.key === 'Enter' && setOpen(x.id)}>
+                  <article key={x.id} className="card" draggable onDragStart={e => e.dataTransfer.setData('text/plain', x.id)} onClick={() => {setProjectId(null);setOpen(x.id);}} tabIndex={0} role="button" onKeyDown={e => {if(e.key==='Enter'||e.key===' '){e.preventDefault();setProjectId(null);setOpen(x.id);}}}>
                     <b>{x.title}</b><span className="mu sm">{x.clients?.name || 'No client'}</span>
                     <span className="pg"><i style={{ width: tot ? (dn / tot) * 100 + '%' : '0%' }} /></span>
                     <span className="meta"><span className={'due ' + (x.status !== 'done' && d < 0 ? 'od' : x.status !== 'done' && d <= 2 ? 'sn' : '')}>{fd(x.due_date)}</span><span>{dn}/{tot} tasks</span>{x.assignee && <span className="av" title={pname(x.assignee)}>{ini(x.assignee)}</span>}</span>
                   </article>
                 );
               })}
-              {!it.length && <p className="work-column-empty">{busy?"Loading…":"No work items"}</p>}
+              {!it.length && !grouped.length && <p className="work-column-empty">{busy?"Loading…":"No work items"}</p>}
               </div>
             </section>
           );
         })}
       </div>
 
+      {project && !w && <aside className="drawer project-drawer" aria-label="Client project">
+        <div className="btns" style={{justifyContent:'space-between'}}><span className="tag">Client project</span><button onClick={()=>setProjectId(null)}>Close</button></div>
+        <h2 style={{fontSize:26,margin:'12px 0 4px'}}>{project.title}</h2>
+        <p className="mu">{project.items.filter(x=>x.status==='done').length} of {project.items.length} tasks completed</p>
+        <label style={{marginTop:16}}>Project status<select value={project.status} disabled={moving} onChange={e=>void setProjectStatus(project,e.target.value)}>{STATUSES.map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></label>
+        <p className="mu sm">Moving the project keeps individual task statuses and progress unchanged.</p>
+        <section className="blk project-task-list">
+          <div className="btns" style={{justifyContent:'space-between'}}><h3>Tasks ({project.items.length})</h3><button className="pri" onClick={()=>{setCreateClient(project.clientId);setMk(true);}}>+ Add task</button></div>
+          {project.items.map(x=><div className="project-task" key={x.id}>
+            <button className="project-task-title" onClick={()=>setOpen(x.id)}>{x.title} <span aria-hidden="true">›</span></button>
+            <div className="project-task-meta"><span className="tag">{STATUSES.find(([k])=>k===x.status)?.[1]}</span><span>{pname(x.assignee)}</span><span>{fd(x.due_date)}</span></div>
+            <SopEditor key={x.id} value={x.sop||''} save={v=>saveSop('work_items',x.id,v)}/>
+          </div>)}
+        </section>
+      </aside>}
       {w && (
         <aside className="drawer">
-          <div className="btns" style={{ justifyContent: 'space-between' }}><span className="tag">{w.recurrence !== 'None' ? 'Repeats ' + w.recurrence.toLowerCase() : 'One-off'}</span><button onClick={closeDetail}>Close</button></div>
+          {projectId && <button onClick={closeDetail} style={{marginBottom:12}}>← Back to project</button>}
+          <div className="btns" style={{ justifyContent: 'space-between' }}><span className="tag">{w.recurrence !== 'None' ? 'Repeats ' + w.recurrence.toLowerCase() : 'One-off'}</span><button onClick={()=>{setProjectId(null);closeDetail();}}>Close</button></div>
           <h2 style={{ fontSize: 26, margin: '12px 0 4px' }}>{w.title}</h2>
           <p className="mu">{w.clients?.name || 'No client'}</p>
           <div className="g2" style={{ marginTop: 14 }}>
@@ -147,8 +223,9 @@ function Work() {
             <label>Due date<input type="date" value={w.due_date || ''} onChange={async e => { await sb().from('work_items').update({ due_date: e.target.value || null }).eq('id', w.id); load(); }} /></label>
             <label>Repeats<select value={w.recurrence} onChange={async e => { await sb().from('work_items').update({ recurrence: e.target.value }).eq('id', w.id); load(); }}>{['None', 'Monthly', 'Quarterly', 'Yearly'].map(x => <option key={x}>{x}</option>)}</select></label>
           </div>
+          <section className="blk"><h3>Task SOP</h3><SopEditor key={w.id} value={w.sop||''} save={v=>saveSop('work_items',w.id,v)}/></section>
           <section className="blk"><h3>Checklist <span className="mu sm">{tasks.filter(t => t.done).length} of {tasks.length}</span></h3>
-            {tasks.map(t => <label key={t.id} className={'chk ' + (t.done ? 'dn' : '')}><input type="checkbox" checked={t.done} onChange={() => toggle(t)} /><span>{t.title}</span></label>)}
+            {tasks.map(t => <div className="checklist-task" key={t.id}><label className={'chk ' + (t.done ? 'dn' : '')}><input type="checkbox" checked={t.done} onChange={() => toggle(t)} /><span>{t.title}</span></label><SopEditor value={t.sop||''} save={v=>saveSop('work_tasks',t.id,v)}/></div>)}
             <form className="row" onSubmit={async e => { e.preventDefault(); if (!newTask.trim()) return; await sb().from('work_tasks').insert({ work_id: w.id, title: newTask.trim(), position: tasks.length }); setNewTask(''); loadTasks(w.id); load(); }}>
               <input value={newTask} onChange={e => setNewTask(e.target.value)} placeholder="Add a task" aria-label="Add a task" /><button>Add</button>
             </form>
@@ -158,7 +235,7 @@ function Work() {
           </section>
         </aside>
       )}
-      {mk && <CreateWork clients={client&&!clients.some(c=>c.id===client.id)?[client,...clients]:clients} initialClient={clientId||undefined} onClose={closeCreate} onDone={id => { setMk(false); load(); setOpen(id); if(wantNew||openId){const p=new URLSearchParams(wsp.toString());p.delete('new');p.set('open',id);router.replace('/work?'+p.toString());} }} />}
+      {mk && <CreateWork clients={createClient&&project&&!clients.some(c=>c.id===createClient)?[{id:project.clientId,name:project.title},...clients]:client&&!clients.some(c=>c.id===client.id)?[client,...clients]:clients} initialClient={createClient||clientId||undefined} taskMode={Boolean(createClient)} onClose={closeCreate} onDone={id => { setMk(false); setCreateClient(undefined); load(); setOpen(id); if(wantNew||openId){const p=new URLSearchParams(wsp.toString());p.delete('new');p.set('open',id);router.replace('/work?'+p.toString());} }} />}
     </div>
   );
 }

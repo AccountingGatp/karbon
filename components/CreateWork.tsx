@@ -6,14 +6,14 @@ import { useApp } from './Shell';
 import { today } from './icons';
 
 // Creates a work item with a template checklist. If a thread is given, links the email to it.
-export default function CreateWork({ thread, clients, initialClient, onClose, onDone }: { thread?: any; clients: any[]; initialClient?: string; onClose: () => void; onDone: (id: string) => void }) {
+export default function CreateWork({ thread, clients, initialClient, taskMode = false, onClose, onDone }: { thread?: any; clients: any[]; initialClient?: string; taskMode?: boolean; onClose: () => void; onDone: (id: string) => void }) {
   const { me, people, toast } = useApp();
-  const [k, setK] = useState('gst');
+  const [k, setK] = useState(taskMode ? 'custom' : 'gst');
   const [title, setTitle] = useState(thread ? (thread.subject || '').replace(/^((re|fwd?):\s*)+/i, '') : '');
   const [client, setClient] = useState(thread?.client_id || initialClient || '');
   const [who, setWho] = useState(me?.id || '');
-  const [due, setDue] = useState(today(7));
-  const [rec, setRec] = useState(TEMPLATES.gst.recurrence);
+  const [due, setDue] = useState(taskMode ? '' : today(7));
+  const [rec, setRec] = useState(TEMPLATES[taskMode ? 'custom' : 'gst'].recurrence);
   const [busy, setBusy] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
@@ -35,7 +35,7 @@ export default function CreateWork({ thread, clients, initialClient, onClose, on
   return (
     <div className="modal" onClick={e => e.target === e.currentTarget && onClose()}>
       <form onSubmit={submit}>
-        <h2 style={{ fontSize: 24 }}>New work</h2>
+        <h2 style={{ fontSize: 24 }}>{taskMode ? 'New project task' : 'New work'}</h2>
         <label>Client<select disabled={Boolean(initialClient)} value={client} onChange={e => setClient(e.target.value)}>
           <option value="">No client</option>{clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select></label>
@@ -52,7 +52,7 @@ export default function CreateWork({ thread, clients, initialClient, onClose, on
         <label>Repeats<select value={rec} onChange={e => setRec(e.target.value)}>{['None', 'Monthly', 'Quarterly', 'Yearly'].map(x => <option key={x}>{x}</option>)}</select></label>
         <div className="btns" style={{ justifyContent: 'flex-end' }}>
           <button type="button" onClick={onClose}>Cancel</button>
-          <button className="pri" disabled={busy}>{busy ? 'Creating…' : 'Create work'}</button>
+          <button className="pri" disabled={busy}>{busy ? 'Creating…' : taskMode ? 'Add task' : 'Create work'}</button>
         </div>
       </form>
     </div>

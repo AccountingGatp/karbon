@@ -1019,3 +1019,22 @@ main:has(> .work-page){overflow:hidden;padding-bottom:14px}
 .client-work-nav a:hover{color:var(--ac)}
 .client-work-link{display:inline-block;font-size:13px;margin-bottom:6px}
 @media(max-width:760px){.gs-pop{position:fixed;left:12px;right:12px;top:64px}.gs-list{max-height:60vh}.client-work-title h2{font-size:17px}.client-work-title .av2{width:30px;height:30px}.client-work-header{margin-bottom:8px}.client-work-nav a,.client-work-nav span{padding-block:5px}}
+
+/* Client project board and task SOPs */
+.work-view-toggle{display:flex;gap:6px;align-items:center}
+.project-card-title{display:flex;gap:10px;align-items:center}
+.project-card-title b{min-width:0;overflow-wrap:anywhere}
+.project-open{font-weight:600;color:var(--co)}
+.project-drawer{width:min(620px,100%)}
+.project-task-list{display:flex;flex-direction:column;gap:10px}
+.project-task{border:1px solid var(--ln);border-radius:10px;padding:12px;background:var(--cd)}
+.project-task-title{width:100%;text-align:left;display:flex;align-items:center;justify-content:space-between;gap:12px;font-weight:650;white-space:normal}
+.project-task-meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0;color:var(--mu);font-size:12px}
+.task-sop{margin:6px 0 4px;font-size:13px;min-width:0}
+.task-sop .btns{align-items:center;flex-wrap:wrap}
+.task-sop button{font-size:12px}
+.task-sop textarea{width:100%;resize:vertical}
+.task-sop-copy{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
+.checklist-task{border-bottom:1px solid var(--ln);padding-bottom:6px}
+.checklist-task .chk{border:0}
+.checklist-task>.task-sop{margin-left:30px}
