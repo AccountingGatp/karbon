@@ -29,7 +29,68 @@ export function groupProjects<T extends WorkRow>(items: T[]): Project<T>[] {
 }
 export function safeSopUrl(value: string): string | null {
   try {
+    if (!/^https?:\/\//i.test(value.trim()) || /\s/.test(value.trim())) return null;
     const url = new URL(value.trim());
     return ['https:', 'http:'].includes(url.protocol) ? url.href : null;
   } catch { return null; }
+}
+
+export type SopLink = { title: string; url: string };
+export type SopData = { links: SopLink[]; notes: string };
+const SOP_PREFIX = 'sop-links-v1:';
+const sopLabel = (text: string) => text.replace(/^\s*(?:\d+[.)]\s*|[-*]\s+)?/, '').replace(/\s*[-–—:]+\s*$/, '').trim();
+
+// Interpret existing free-form SOPs at read time. No data migration is needed.
+export function parseLegacySop(value: string): SopData {
+  const links: SopLink[] = [];
+  const notes: string[] = [];
+  const single = safeSopUrl(value);
+  if (single) return {links:[{title:'SOP 1',url:single}],notes:''};
+  for (const line of value.split(/\r?\n/)) {
+    const matches = Array.from(line.matchAll(/https?:\/\/[^\s<>"']+/gi));
+    if (!matches.length) { notes.push(line); continue; }
+    let cursor = 0;
+    for (const match of matches) {
+      const at = match.index ?? 0;
+      let raw = match[0];
+      // Closing parentheses around a link aren't part of its address.
+      while (raw.endsWith(')') && (raw.match(/\)/g)||[]).length > (raw.match(/\(/g)||[]).length) raw = raw.slice(0,-1);
+      const url = safeSopUrl(raw);
+      const prefix = line.slice(cursor, at).trim();
+      if (!url) { notes.push(line.slice(cursor,at+match[0].length)); cursor=at+match[0].length; continue; }
+      let name = sopLabel(prefix);
+      if (!name && cursor === 0) {
+        const previous = notes[notes.length - 1] || '';
+        if (/[-–—:]\s*$/.test(previous)) { name = sopLabel(previous); notes.pop(); }
+      }
+      links.push({title:name || 'SOP '+(links.length+1),url});
+      cursor=at+match[0].length;
+    }
+    const suffix=line.slice(cursor).trim();
+    if(suffix)notes.push(suffix);
+  }
+  return {links,notes:notes.join('\n').trim()};
+}
+
+export function readSop(value: string): SopData {
+  if (value.startsWith(SOP_PREFIX)) {
+    try {
+      const data=JSON.parse(value.slice(SOP_PREFIX.length));
+      if (typeof data.notes==='string' && Array.isArray(data.links) &&
+          data.links.every((s:any)=>typeof s?.title==='string' && typeof s?.url==='string' && !!safeSopUrl(s.url))) {
+        return {links:data.links,notes:data.notes};
+      }
+    } catch { /* malformed or legacy text should remain readable */ }
+  }
+  return parseLegacySop(value);
+}
+
+export function writeSop(data: SopData): string {
+  const links=data.links.map((s,i)=>{
+    const url=safeSopUrl(s.url);
+    if(!url)throw new Error('SOP '+(i+1)+': enter one valid HTTP or HTTPS link.');
+    return {title:s.title.trim()||'SOP '+(i+1),url};
+  });
+  const notes=data.notes.trim();
+  return links.length ? SOP_PREFIX+JSON.stringify({links,notes}) : notes;
 }
