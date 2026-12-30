@@ -7,6 +7,7 @@ import { STATUSES } from '@/lib/templates';
 import { useApp } from '@/components/Shell';
 import { Av, Ic } from '@/components/icons';
 import CreateWork from '@/components/CreateWork';
+import { visibleMasterWork } from '@/lib/workflow-master';
 import { groupProjects, readSop, writeSop, parseLegacySop, safeSopUrl, taskCompletionStatus, type SopLink, type Project } from '@/lib/work-projects';
 
 const fd = (s?: string) => (s ? new Date(s + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : 'No date');
@@ -106,11 +107,13 @@ function Work() {
   useEffect(() => { setOpen(openId); setProjectId(null); setCreateClient(undefined); setMk(Boolean(wantNew)); }, [clientId, openId, wantNew]);
   const closeDetail=()=>{setOpen(null);if(openId){const p=new URLSearchParams(wsp.toString());p.delete('open');router.replace('/work'+(p.size?'?'+p.toString():''));}};
   const closeCreate=()=>{setMk(false);setCreateClient(undefined);if(wantNew){const p=new URLSearchParams(wsp.toString());p.delete('new');router.replace('/work'+(p.size?'?'+p.toString():''));}};
+  const [syncing,setSyncing]=useState(false);
+  const admin=['admin','partner'].includes(me?.role);
   const [newTask, setNewTask] = useState('');
 
   const load = useCallback(async () => {
     const token=++request.current;
-    let query=sb().from('work_items').select('*, clients(name, project_status), work_tasks(done)').order('due_date',{nullsFirst:false}).order('id');
+    let query=sb().from('work_items').select('*, clients(name, project_status, workflow_project_id, workflow_project_name, work_project_hidden), work_tasks(done)').order('due_date',{nullsFirst:false}).order('id');
     if(clientId)query=query.eq('client_id',clientId);
     const rows:any[]=[];
     let err='';
@@ -122,9 +125,10 @@ function Work() {
       if((data||[]).length<500)break;
     }
     if(token!==request.current)return;
-    setItems(rows);setError(err);setBusy(false);
+    if(!err)setItems(rows.filter(visibleMasterWork));setError(err);setBusy(false);
   },[clientId]);
   useEffect(()=>{setItems([]);setBusy(true);setError('');load();return()=>{request.current++}},[load]);
+  useEffect(()=>{const interval=setInterval(()=>void load(),60000);return()=>clearInterval(interval)},[load]);
   useEffect(()=>{let alive=true;sb().from('clients').select('id,name').order('name').then(({data}:any)=>{if(alive)setClients(data||[])});return()=>{alive=false}},[]);
   useEffect(()=>{let alive=true;setClient(null);setClientError('');if(clientId)sb().from('clients').select('id,name').eq('id',clientId).maybeSingle().then(({data,error}:any)=>{if(alive){setClient(data||null);if(error||!data)setClientError(error?.message||'Client not found.')}});return()=>{alive=false}},[clientId]);
   const loadTasks = useCallback(async (id: string) => {
@@ -144,7 +148,7 @@ function Work() {
     if(error) return toast('Could not move task: ' + error.message);
     if (s === 'done') {
       await sb().from('work_tasks').update({ done: true }).eq('work_id', item.id);
-      const m = ({ Monthly: 1, Quarterly: 3, Yearly: 12 } as any)[item.recurrence];
+      const m = item.workflow_master_id ? 0 : ({ Monthly: 1, Quarterly: 3, Yearly: 12 } as any)[item.recurrence];
       if (m && item.due_date) {
         const { data: nx } = await sb().from('work_items').insert({ title: item.title, client_id: item.client_id, template: item.template, assignee: item.assignee, due_date: addMonths(item.due_date, m), recurrence: item.recurrence, sop: item.sop || '', created_by: me.id }).select().single();
         const { data: ts } = await sb().from('work_tasks').select('title,position,sop').eq('work_id', item.id);
@@ -190,11 +194,13 @@ function Work() {
     load();
   };
 
-  const shown = items.filter(x => (!clientId || x.client_id === clientId) && (who === 'all' || (who==='unassigned'?!x.assignee:x.assignee === who)) && (!q || (x.title + ' ' + (x.clients?.name || '')).toLowerCase().includes(q.toLowerCase())));
+  const shown = items.filter(x => (!clientId || x.client_id === clientId) && (who === 'all' || (who==='unassigned'?!x.assignee:x.assignee === who)) && (!q || (x.title + ' ' + (x.clients?.workflow_project_name || x.clients?.name || '')).toLowerCase().includes(q.toLowerCase())));
   const projects = groupProjects(items);
   const visibleIds = new Set(shown.map(x => x.id));
   const shownProjects = projects.filter(project => project.items.some(x => visibleIds.has(x.id)));
   const project = projects.find(x => x.clientId === projectId);
+  const syncMaster=async()=>{setSyncing(true);try {const res=await fetch('/api/workflow-master',{method:'POST'});const data=await res.json();if(!res.ok)throw new Error(data.error);toast('Workflow synced: '+data.projects+' projects, '+data.tasks+' tasks');await load();}catch(e){toast(e instanceof Error?e.message:'Could not sync Workflow');}finally{setSyncing(false);}};
+  const removeProject=async(p: Project<any>)=>{if(!window.confirm('Remove '+p.title+' from the Work board? Its contacts, tasks, SOPs and emails will be preserved.'))return;try{const res=await fetch('/api/workflow-master/project?id='+encodeURIComponent(p.clientId),{method:'DELETE'});if(!res.ok)throw new Error('Could not remove project');setProjectId(null);setOpen(null);await load();toast('Project removed from Work board');}catch(e){toast('Could not remove project');}};
   const setProjectStatus = async (p: Project<any>, status: string) => {
     if (movingRef.current || status === p.status) return;
     movingRef.current = true; setMoving(true);
@@ -231,6 +237,7 @@ function Work() {
         </div>
         <div className="btns" style={{ alignItems: 'end' }}>
           <label style={{ width: 200 }}>Assignee<select value={who} onChange={e => setWho(e.target.value)}><option value="all">Everyone</option><option value="unassigned">Unassigned</option>{people.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select></label>
+          {admin&&<button disabled={syncing} onClick={()=>void syncMaster()}>{syncing?"Syncing…":"Sync Workflow"}</button>}
           <button className="pri" disabled={Boolean(clientId&&!client)} onClick={() => {setCreateClient(undefined);setMk(true);}}>New work</button>
         </div>
       </div>
@@ -271,13 +278,13 @@ function Work() {
       </div>
 
       {project && !w && <aside className="drawer project-drawer" aria-label="Client project">
-        <div className="btns" style={{justifyContent:'space-between'}}><span className="tag">Client project</span><button onClick={()=>setProjectId(null)}>Close</button></div>
+        <div className="btns" style={{justifyContent:'space-between'}}><span className="tag">Client project</span><div className="btns">{admin&&<button onClick={()=>void removeProject(project)}>Delete project</button>}<button onClick={()=>setProjectId(null)}>Close</button></div></div>
         <h2 style={{fontSize:26,margin:'12px 0 4px'}}>{project.title}</h2>
         <p className="mu">{project.items.filter(x=>x.status==='done').length} of {project.items.length} tasks completed</p>
         <label style={{marginTop:16}}>Project status<select value={project.status} disabled={moving} onChange={e=>void setProjectStatus(project,e.target.value)}>{STATUSES.map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></label>
         <p className="mu sm">Moving the project keeps individual task statuses and progress unchanged.</p>
         <section className="blk project-task-list">
-          <div className="btns" style={{justifyContent:'space-between'}}><h3>Tasks ({project.items.length})</h3><button className="pri" onClick={()=>{setCreateClient(project.clientId);setMk(true);}}>+ Add task</button></div>
+          <div className="btns" style={{justifyContent:'space-between'}}><h3>Tasks ({project.items.length})</h3>{!project.items.some(x=>x.workflow_master_id)&&<button className="pri" onClick={()=>{setCreateClient(project.clientId);setMk(true);}}>+ Add task</button>}</div>
           {project.items.map(x=><div className={'project-task'+(x.status==='done'?' project-task-completed':'')} key={x.id}>
             <div className="project-task-check-row">
               <label className="project-task-check" title={x.status==='done'?'Reopen task':'Mark task complete'}>
@@ -287,7 +294,7 @@ function Work() {
               </label>
               <button className="project-task-title" onClick={()=>setOpen(x.id)}>{x.title} <span aria-hidden="true">›</span></button>
             </div>
-            <div className="project-task-meta"><span className="tag">{STATUSES.find(([k])=>k===x.status)?.[1]}</span><span>{pname(x.assignee)}</span><span>{fd(x.due_date)}</span></div>
+            <div className="project-task-meta"><span className="tag">{STATUSES.find(([k])=>k===x.status)?.[1]}</span><span>{pname(x.assignee)}</span><span>{x.workflow_master_id?[x.workflow_frequency,x.workflow_hours].filter(Boolean).join(" · "):fd(x.due_date)}</span></div>
             <SopEditor key={x.id} value={x.sop||''} save={v=>saveSop('work_items',x.id,v)}/>
           </div>)}
         </section>
@@ -302,7 +309,7 @@ function Work() {
             <label>Status<select value={w.status} onChange={e => setStatus(w, e.target.value)}>{STATUSES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
             <label>Assignee<select value={w.assignee || ''} onChange={async e => { await sb().from('work_items').update({ assignee: e.target.value || null }).eq('id', w.id); load(); }}><option value="">Unassigned</option>{people.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select></label>
             <label>Due date<input type="date" value={w.due_date || ''} onChange={async e => { await sb().from('work_items').update({ due_date: e.target.value || null }).eq('id', w.id); load(); }} /></label>
-            <label>Repeats<select value={w.recurrence} onChange={async e => { await sb().from('work_items').update({ recurrence: e.target.value }).eq('id', w.id); load(); }}>{['None', 'Monthly', 'Quarterly', 'Yearly'].map(x => <option key={x}>{x}</option>)}</select></label>
+            <label>Repeats<select disabled={Boolean(w.workflow_master_id)} value={w.recurrence} onChange={async e => { await sb().from('work_items').update({ recurrence: e.target.value }).eq('id', w.id); load(); }}>{['None', 'Monthly', 'Quarterly', 'Yearly'].map(x => <option key={x}>{x}</option>)}</select></label>
           </div>
           <section className="blk"><h3>Task SOP</h3><SopEditor key={w.id} value={w.sop||''} save={v=>saveSop('work_items',w.id,v)}/></section>
           <section className="blk"><h3>Checklist <span className="mu sm">{tasks.filter(t => t.done).length} of {tasks.length}</span></h3>
@@ -324,3 +331,4 @@ function Work() {
 export default function Page() {
   return <Suspense><Work /></Suspense>;
 }
+

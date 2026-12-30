@@ -2,7 +2,7 @@
 export type WorkRow = {
   id: string; client_id?: string | null; title: string; status: string;
   assignee?: string | null; due_date?: string | null;
-  clients?: { name?: string; project_status?: string | null } | null;
+  clients?: { name?: string; workflow_project_name?: string | null; project_status?: string | null } | null;
 };
 export type Project<T extends WorkRow> = { key: string; clientId: string; title: string; status: string; items: T[] };
 export function projectStatus(items: WorkRow[]): string {
@@ -23,7 +23,7 @@ export function groupProjects<T extends WorkRow>(items: T[]): Project<T>[] {
     grouped.set(item.client_id, group);
   }
   return Array.from(grouped, ([clientId, rows]) => ({
-    key: 'project:' + clientId, clientId, title: rows[0].clients?.name || 'Client project',
+    key: 'project:' + clientId, clientId, title: rows[0].clients?.workflow_project_name || rows[0].clients?.name || 'Client project',
     status: projectStatus(rows), items: rows
   }));
 }
@@ -100,3 +100,4 @@ export function taskCompletionStatus(current: string, checked: boolean): string 
   if (checked) return 'done';
   return current === 'done' ? 'progress' : current;
 }
+
