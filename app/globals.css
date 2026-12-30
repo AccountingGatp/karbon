@@ -212,11 +212,11 @@ body{display:block}
 .tgh select.big{border:0;background:none;font:600 20px var(--font);padding:0 6px 0 0;width:auto;min-height:40px;cursor:pointer}
 .mobonly,.sb-scrim{display:none}
 @media(min-width:761px){
- .shell.col{grid-template-columns:68px minmax(0,1fr)}
- .shell.col .sb-top{flex-direction:column;padding-bottom:10px}
- .shell.col .sb-brand span,.shell.col .lbl,.shell.col .cnt,.shell.col .navlink.sub,.shell.col .sb-u{display:none}
- .shell.col .side nav .navlink{justify-content:center;padding:0}
- .shell.col .sb-user{flex-direction:column}
+ .shell.is-collapsed{grid-template-columns:68px minmax(0,1fr)}
+ .shell.is-collapsed .sb-top{flex-direction:column;padding-bottom:10px}
+ .shell.is-collapsed .sb-brand span,.shell.is-collapsed .lbl,.shell.is-collapsed .cnt,.shell.is-collapsed .navlink.sub,.shell.is-collapsed .sb-u{display:none}
+ .shell.is-collapsed .side nav .navlink{justify-content:center;padding:0}
+ .shell.is-collapsed .sb-user{flex-direction:column}
 }
 @media(max-width:760px){
  .shell{grid-template-columns:minmax(0,1fr)}
@@ -447,7 +447,7 @@ tbody tr:hover td{background:#f8fafc}
 .side nav .navlink.box.loose::before{content:"";width:6px;height:6px;border-radius:50%;background:#94a3b8;margin-right:10px;flex:none}
 .side nav .navlink.box.loose .l{flex:1;min-width:0}
 .side nav .navlink .l{min-width:0}
-@media(min-width:761px){.shell.col .sb-head,.shell.col .sb-group,.shell.col .navlink.box{display:none}}
+@media(min-width:761px){.shell.is-collapsed .sb-head,.shell.is-collapsed .sb-group,.shell.is-collapsed .navlink.box{display:none}}
 
 /* mailbox tag in the list when several mailboxes are shown */
 .chip.mbx{background:#f1f5f9;color:#334155;border-color:#e2e8f0;max-width:120px;overflow:hidden;text-overflow:ellipsis}
@@ -481,7 +481,7 @@ tbody tr:hover td{background:#f8fafc}
 .sb-more:hover{text-decoration:underline}
 .chip.cl{background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe;max-width:150px;overflow:hidden;text-overflow:ellipsis}
 .sortnow{min-height:38px;margin-right:8px}
-@media(min-width:761px){.shell.col .sb-more,.shell.col .navlink.unsorted{display:none}}
+@media(min-width:761px){.shell.is-collapsed .sb-more,.shell.is-collapsed .navlink.unsorted{display:none}}
 .rule{display:grid;gap:6px;margin-top:8px;padding:10px;border:1px dashed #bfdbfe;border-radius:8px;background:#f8fbff}
 .rule button{min-height:34px;font-size:13.5px;justify-content:flex-start;text-align:left;overflow-wrap:anywhere;height:auto;padding:6px 10px}
 .cmb-sub{font-size:14px;font-weight:600;color:var(--ink);margin:6px 0 8px}
@@ -494,7 +494,7 @@ tbody tr:hover td{background:#f8fafc}
 .sb-sub{font-size:12px;color:#94a3b8;padding:6px 12px 2px 14px}
 .sb-none{font-size:13px;color:var(--mu);padding:4px 12px 6px 48px}
 .side nav .navlink.gname{font-weight:600}
-@media(min-width:761px){.shell.col .sb-search,.shell.col .sb-list,.shell.col .sb-sub{display:none}}
+@media(min-width:761px){.shell.is-collapsed .sb-search,.shell.is-collapsed .sb-list,.shell.is-collapsed .sb-sub{display:none}}
 @media(max-width:760px){.sb-list{max-height:none}}
 
 /* Direct group members, with compact names and exact inbox counts. */
@@ -943,7 +943,7 @@ ol.how li b{color:var(--ink);font-size:15px}
  .sb-pages .sb-sec .sb-caret{top:3px}
  .sb-list{max-height:none;overflow:visible}
 }
-@media(min-width:761px){.shell.col .sb-fold,.shell.col .sb-caret{display:none}.shell.col .sb-sec .navlink{padding:0!important}}
+@media(min-width:761px){.shell.is-collapsed .sb-fold,.shell.is-collapsed .sb-caret{display:none}.shell.is-collapsed .sb-sec .navlink{padding:0!important}}
 @media(max-width:760px){.sb-list{max-height:none}}
 
 /* Brand: app name with the firm's name under it, lined up with the mark. */
@@ -952,8 +952,8 @@ ol.how li b{color:var(--ink);font-size:15px}
 .sb-names b,.sb-names small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sb-names b{font-size:17px;font-weight:700;letter-spacing:-.01em}
 .sb-names small{font-size:12.5px;font-weight:500;letter-spacing:0;color:var(--mu)}
-@media(min-width:761px){.shell.col .sb-brand .sb-names{display:none}}
-@media(min-width:761px){.shell:not(.col){grid-template-columns:272px minmax(0,1fr)}}
+@media(min-width:761px){.shell.is-collapsed .sb-brand .sb-names{display:none}}
+@media(min-width:761px){.shell:not(.is-collapsed){grid-template-columns:272px minmax(0,1fr)}}
 
 /* ---- Emails shown as designed ---- */
 .embody{background:#fff;border-radius:0 0 10px 10px;overflow:hidden}
@@ -1067,3 +1067,72 @@ main:has(> .work-page){overflow:hidden;padding-bottom:14px}
 .project-task-check:has(input:disabled){opacity:.6;cursor:wait}
 .project-task-completed .project-task-check{border-color:var(--gn)}
 .project-task-completed .project-task-title{color:var(--mu)}
+
+
+/* Work split pane: keep details inside the workspace, never on top of the global header. */
+.shell{padding:0;border:0;border-radius:0;min-height:0;min-width:0}
+.side{min-width:0;overflow:hidden}
+.side nav.sb-nav{overflow-x:hidden}
+.side nav .navlink>.l{flex:1;min-width:0}
+.side nav .navlink>.l .lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(min-width:761px){.shell.is-collapsed .side nav .navlink>.l{flex:0 0 auto}}
+.pane{min-width:0}
+.ph{position:relative;z-index:2;min-width:0}
+.ph h1{flex:0 0 auto;min-width:0;max-width:34%;overflow:hidden;text-overflow:ellipsis}
+.ph-r{flex:0 0 auto;align-items:center}
+.gs-wrap{min-width:0;z-index:1}
+.gs-wrap .srch{min-width:0}
+.gs-wrap .srch input{flex:1 1 0;min-width:0;width:0}
+.gs-wrap .srch kbd{flex:none}
+@media(max-width:1000px){.ph-r .newmail span{display:none}.ph-r .newmail{padding:0 10px}.gs-wrap .srch kbd{display:none}}
+@media(max-width:760px){.ph-r{display:none}.ph .gs-wrap{position:static}.ph .gs-pop{position:absolute;top:calc(100% + 4px);left:10px;right:10px}.side{overflow:hidden}.side nav.sb-nav{overflow-y:auto}}
+.work-page{min-width:0}
+.work-responsive{container:work-space / inline-size;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0}
+.work-responsive>.top{flex:none;margin-bottom:12px}
+@media(max-width:760px){.work-responsive>.top{gap:8px;margin-bottom:10px}.work-responsive>.top .btns{flex-wrap:wrap}}
+.work-toolbar{align-items:end}
+.work-toolbar-actions{align-items:end;justify-content:flex-end}
+.work-assignee-filter{width:clamp(140px,18vw,200px)}
+.work-toolbar-actions button{white-space:nowrap}
+.work-layout{flex:1;min-height:0;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:12px;overflow:hidden}
+.work-layout.detail-open{grid-template-columns:minmax(0,1fr) minmax(360px,49%)}
+.work-layout .work-board{min-width:0;height:100%;scrollbar-gutter:stable}
+.work-layout .card.selected{border-color:var(--co);box-shadow:0 0 0 1px var(--co);background:var(--pa)}
+.work-detail{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border:1px solid var(--ln);border-radius:12px;background:var(--bg);box-shadow:0 1px 4px rgba(15,23,42,.07)}
+.work-detail-header{flex:none;display:grid;gap:12px;padding:16px 16px 12px;background:var(--bg);border-bottom:1px solid var(--ln)}
+.work-detail-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.work-detail-identity{display:flex;align-items:flex-start;gap:10px;flex:1;min-width:0}
+.work-detail-identity .av2{margin-top:2px;width:34px;height:34px}
+.work-detail-header h2{margin:0;font-size:clamp(19px,2vw,24px);line-height:1.25;font-weight:700;overflow-wrap:anywhere}
+.work-detail-header p{margin:5px 0 0;line-height:1.4}
+.work-detail-close{flex:none;min-height:36px;padding:0 12px;font-size:13px}
+.work-detail-progress{height:5px;border-radius:999px;background:var(--ln);overflow:hidden}
+.work-detail-progress i{display:block;height:100%;background:var(--co);border-radius:999px}
+.work-detail-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.project-detail .work-detail-actions{justify-content:flex-end}
+.work-detail-actions button{min-height:33px;padding:0 10px;font-size:12px}
+.work-detail-actions .work-delete{color:var(--rd);border-color:var(--ln)}
+.work-detail-actions .work-delete:hover{border-color:var(--rd);background:light-dark(#fef2f2,#3a1515)}
+.work-detail-body{flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-width:thin;padding:14px 16px 20px}
+.work-detail-body .project-task{padding:10px}
+.work-detail-body .project-task-meta{margin:7px 0}
+.work-detail-body .project-task-list>.btns{align-items:center}
+.work-detail-body .project-task-list h3{margin:0}
+@container work-space (max-width:850px){
+  .work-layout.detail-open{grid-template-columns:minmax(0,1fr)}
+  .work-layout.detail-open .work-board{display:none}
+  .work-toolbar:has(+ .work-layout.detail-open){display:none}
+  .work-detail-header h2{font-size:21px}
+}
+@container work-space (max-width:450px){
+  .work-toolbar-actions{justify-content:stretch;width:100%}
+  .work-assignee-filter{width:100%}
+  .work-toolbar-actions button{flex:1}
+  .work-detail-header{padding:12px;gap:10px}
+  .work-detail-body{padding:12px}
+  .work-detail-header h2{font-size:19px}
+  .work-detail-body .g2{grid-template-columns:minmax(0,1fr)}
+  .work-detail-body .project-task{padding:9px}
+  .work-detail-body .project-task-title{font-size:14px}
+  .work-detail-body .project-task-check{flex-basis:36px;width:36px}
+}

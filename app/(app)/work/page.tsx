@@ -230,17 +230,19 @@ function Work() {
         <div className="client-work-nav" aria-label="Client navigation"><span aria-current="page">Work</span><Link href={'/contacts?c='+clientId}>Client details</Link><Link href={'/triage?f=inbox&cl='+clientId}>Triage</Link></div>
       </div>}
       {(error||clientError)&&<p className="err" role="alert">{error||clientError}</p>}
-      <div className="top">
+      <div className="work-responsive">
+      <div className="top work-toolbar">
         <div className="work-view-toggle" role="group" aria-label="Work view">
           <button className={view==='projects'?'pri':''} aria-pressed={view==='projects'} onClick={()=>setView('projects')}>Projects</button>
           <button className={view==='tasks'?'pri':''} aria-pressed={view==='tasks'} onClick={()=>setView('tasks')}>Tasks</button>
         </div>
-        <div className="btns" style={{ alignItems: 'end' }}>
-          <label style={{ width: 200 }}>Assignee<select value={who} onChange={e => setWho(e.target.value)}><option value="all">Everyone</option><option value="unassigned">Unassigned</option>{people.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select></label>
+        <div className="btns work-toolbar-actions">
+          <label className="work-assignee-filter">Assignee<select value={who} onChange={e => setWho(e.target.value)}><option value="all">Everyone</option><option value="unassigned">Unassigned</option>{people.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select></label>
           {admin&&<button disabled={syncing} onClick={()=>void syncMaster()}>{syncing?"Syncing…":"Sync Workflow"}</button>}
           <button className="pri" disabled={Boolean(clientId&&!client)} onClick={() => {setCreateClient(undefined);setMk(true);}}>New work</button>
         </div>
       </div>
+      <div className={'work-layout'+(project||w?' detail-open':'')}>
       <div className="work-board" aria-label="Work board">
         {STATUSES.map(([k, l]) => {
           const it = shown.filter(x => x.status === k && (view==='tasks' || !x.client_id));
@@ -252,7 +254,7 @@ function Work() {
               {grouped.map(p=>{
                 const completed=p.items.filter(x=>x.status==='done').length;
                 const waiting=p.items.filter(x=>x.status==='waiting').length;
-                return <article key={p.key} className="card project-card" draggable={!moving} onDragStart={e=>{e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',p.key);}} onClick={()=>{setOpen(null);setProjectId(p.clientId);}} tabIndex={0} role="button" onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setOpen(null);setProjectId(p.clientId);}}}>
+                return <article key={p.key} className={'card project-card'+(p.clientId===projectId?' selected':'')} aria-pressed={p.clientId===projectId} draggable={!moving} onDragStart={e=>{e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',p.key);}} onClick={()=>{setOpen(null);setProjectId(p.clientId);}} tabIndex={0} role="button" onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setOpen(null);setProjectId(p.clientId);}}}>
                   <div className="project-card-title"><Av name={p.title} square/><b>{p.title}</b></div>
                   <span className="mu sm">{p.items.length} tasks{waiting ? ' · '+waiting+' waiting' : ''}</span>
                   <span className="pg"><i style={{width:completed/p.items.length*100+'%'}}/></span>
@@ -263,7 +265,7 @@ function Work() {
                 const dn = (x.work_tasks || []).filter((t: any) => t.done).length, tot = (x.work_tasks || []).length;
                 const d = days(x.due_date);
                 return (
-                  <article key={x.id} className="card" draggable onDragStart={e => e.dataTransfer.setData('text/plain', x.id)} onClick={() => {setProjectId(null);setOpen(x.id);}} tabIndex={0} role="button" onKeyDown={e => {if(e.key==='Enter'||e.key===' '){e.preventDefault();setProjectId(null);setOpen(x.id);}}}>
+                  <article key={x.id} className={'card'+(x.id===open?' selected':'')} aria-pressed={x.id===open} draggable onDragStart={e => e.dataTransfer.setData('text/plain', x.id)} onClick={() => {setProjectId(null);setOpen(x.id);}} tabIndex={0} role="button" onKeyDown={e => {if(e.key==='Enter'||e.key===' '){e.preventDefault();setProjectId(null);setOpen(x.id);}}}>
                     <b>{x.title}</b><span className="mu sm">{x.clients?.name || 'No client'}</span>
                     <span className="pg"><i style={{ width: tot ? (dn / tot) * 100 + '%' : '0%' }} /></span>
                     <span className="meta"><span className={'due ' + (x.status !== 'done' && d < 0 ? 'od' : x.status !== 'done' && d <= 2 ? 'sn' : '')}>{fd(x.due_date)}</span><span>{dn}/{tot} tasks</span>{x.assignee && <span className="av" title={pname(x.assignee)}>{ini(x.assignee)}</span>}</span>
@@ -277,10 +279,13 @@ function Work() {
         })}
       </div>
 
-      {project && !w && <aside className="drawer project-drawer" aria-label="Client project">
-        <div className="btns" style={{justifyContent:'space-between'}}><span className="tag">Client project</span><div className="btns">{admin&&<button onClick={()=>void removeProject(project)}>Delete project</button>}<button onClick={()=>setProjectId(null)}>Close</button></div></div>
-        <h2 style={{fontSize:26,margin:'12px 0 4px'}}>{project.title}</h2>
-        <p className="mu">{project.items.filter(x=>x.status==='done').length} of {project.items.length} tasks completed</p>
+      {project && !w && <aside key={'project:'+project.clientId} className="work-detail project-detail" aria-labelledby="work-detail-title">
+        <div className="work-detail-header">
+          <div className="work-detail-heading"><div className="work-detail-identity"><Av name={project.title} square/><div><h2 id="work-detail-title">{project.title}</h2><p className="mu sm">{project.items.filter(x=>x.status==='done').length} of {project.items.length} tasks completed</p></div></div><button className="work-detail-close" onClick={()=>setProjectId(null)} aria-label="Close project">Close</button></div>
+          <div className="work-detail-progress" role="progressbar" aria-label="Project progress" aria-valuemin={0} aria-valuemax={project.items.length} aria-valuenow={project.items.filter(x=>x.status==='done').length}><i style={{width:project.items.filter(x=>x.status==='done').length/project.items.length*100+'%'}}/></div>
+          {admin&&<div className="work-detail-actions"><button className="work-delete" onClick={()=>void removeProject(project)}>Delete project</button></div>}
+        </div>
+        <div className="work-detail-body">
         <label style={{marginTop:16}}>Project status<select value={project.status} disabled={moving} onChange={e=>void setProjectStatus(project,e.target.value)}>{STATUSES.map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></label>
         <p className="mu sm">Moving the project keeps individual task statuses and progress unchanged.</p>
         <section className="blk project-task-list">
@@ -298,13 +303,15 @@ function Work() {
             <SopEditor key={x.id} value={x.sop||''} save={v=>saveSop('work_items',x.id,v)}/>
           </div>)}
         </section>
+        </div>
       </aside>}
       {w && (
-        <aside className="drawer">
-          {projectId && <button onClick={closeDetail} style={{marginBottom:12}}>← Back to project</button>}
-          <div className="btns" style={{ justifyContent: 'space-between' }}><span className="tag">{w.recurrence !== 'None' ? 'Repeats ' + w.recurrence.toLowerCase() : 'One-off'}</span><button onClick={()=>{setProjectId(null);closeDetail();}}>Close</button></div>
-          <h2 style={{ fontSize: 26, margin: '12px 0 4px' }}>{w.title}</h2>
-          <p className="mu">{w.clients?.name || 'No client'}</p>
+        <aside key={'task:'+w.id} className="work-detail task-detail" aria-labelledby="work-detail-title">
+          <div className="work-detail-header">
+            <div className="work-detail-heading"><div className="work-detail-identity"><div><h2 id="work-detail-title">{w.title}</h2><p className="mu sm">{w.clients?.workflow_project_name || w.clients?.name || 'No client'}</p></div></div><button className="work-detail-close" onClick={()=>{setProjectId(null);closeDetail();}} aria-label="Close task">Close</button></div>
+            <div className="work-detail-actions">{projectId && <button onClick={closeDetail}>← Back to project</button>}<span className="tag">{w.workflow_master_id ? (w.workflow_frequency || 'Workflow master') : w.recurrence !== 'None' ? 'Repeats ' + w.recurrence.toLowerCase() : 'One-off'}</span></div>
+          </div>
+          <div className="work-detail-body">
           <div className="g2" style={{ marginTop: 14 }}>
             <label>Status<select value={w.status} onChange={e => setStatus(w, e.target.value)}>{STATUSES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
             <label>Assignee<select value={w.assignee || ''} onChange={async e => { await sb().from('work_items').update({ assignee: e.target.value || null }).eq('id', w.id); load(); }}><option value="">Unassigned</option>{people.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select></label>
@@ -321,8 +328,11 @@ function Work() {
           <section className="blk"><h3>Linked emails</h3>
             {mails.length ? mails.map(m => <p key={m.id} style={{ margin: '4px 0' }}><a href={`/triage?f=${m.folder}&id=${m.id}`}><Ic k="inbox" /> {m.subject}</a></p>) : <p className="mu sm">None yet. Use Create work on an email to link it.</p>}
           </section>
+          </div>
         </aside>
       )}
+      </div>
+      </div>
       {mk && <CreateWork clients={createClient&&project&&!clients.some(c=>c.id===createClient)?[{id:project.clientId,name:project.title},...clients]:client&&!clients.some(c=>c.id===client.id)?[client,...clients]:clients} initialClient={createClient||clientId||undefined} taskMode={Boolean(createClient)} onClose={closeCreate} onDone={id => { setMk(false); setCreateClient(undefined); load(); setOpen(id); if(wantNew||openId){const p=new URLSearchParams(wsp.toString());p.delete('new');p.set('open',id);router.replace('/work?'+p.toString());} }} />}
     </div>
   );
@@ -331,4 +341,5 @@ function Work() {
 export default function Page() {
   return <Suspense><Work /></Suspense>;
 }
+
 
