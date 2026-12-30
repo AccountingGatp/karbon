@@ -953,7 +953,7 @@ ol.how li b{color:var(--ink);font-size:15px}
 .sb-names b{font-size:17px;font-weight:700;letter-spacing:-.01em}
 .sb-names small{font-size:12.5px;font-weight:500;letter-spacing:0;color:var(--mu)}
 @media(min-width:761px){.shell.is-collapsed .sb-brand .sb-names{display:none}}
-@media(min-width:761px){.shell:not(.col){grid-template-columns:272px minmax(0,1fr)}}
+@media(min-width:761px){.shell:not(.is-collapsed){grid-template-columns:272px minmax(0,1fr)}}
 
 /* ---- Emails shown as designed ---- */
 .embody{background:#fff;border-radius:0 0 10px 10px;overflow:hidden}
