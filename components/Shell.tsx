@@ -320,11 +320,11 @@ export default function Shell({ children }: { children: React.ReactNode }) {
 
   return (
     <AppCtx.Provider value={ctx}>
-      <div className={'shell' + (collapsed ? ' col' : '') + (mobOpen ? ' mob' : '')}>
+      <div className={'shell' + (collapsed ? ' is-collapsed' : '') + (mobOpen ? ' mob' : '')}>
         <aside className="side">
           <div className="sb-top">
             <Link href="/triage" className="sb-brand" aria-label={`${APP_NAME}, ${FIRM_NAME}`}><Mark size={34} /><span className="sb-names"><b>{APP_NAME}</b><small>{FIRM_NAME}</small></span></Link>
-            <button className="sb-ic deskonly" onClick={toggle} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}><Ic k="panel" /></button>
+            <button className="sb-ic deskonly" onClick={toggle} aria-expanded={!collapsed} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}><Ic k="panel" /></button>
           </div>
           <nav className="sb-nav" aria-label="Main">
             <div className="sb-tree">
@@ -406,7 +406,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
 
         <section className="pane">
           <div className="ph">
-            <button className="sb-ic mobonly" onClick={() => setMobOpen(true)} aria-label="Open menu"><Ic k="menu" /></button>
+            <button className="sb-ic mobonly" onClick={() => setMobOpen(v=>!v)} aria-expanded={mobOpen} aria-label={mobOpen ? "Close menu" : "Open menu"}><Ic k="menu" /></button>
             <h1>{title}</h1>
             <GlobalSearch value={q} onChange={setQ} inputRef={search} mailboxIds={enabled.map(m=>m.id)} ready={Boolean(me) && mailboxesReady}/>
             <div className="ph-r">
@@ -433,3 +433,4 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     </AppCtx.Provider>
   );
 }
+
