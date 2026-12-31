@@ -23,11 +23,21 @@ export async function validateMailboxRefreshToken(refreshToken: string) {
   return email;
 }
 
-export async function gmailFor(mailboxId: string) {
-  const { data, error } = await supabaseAdmin().from('mailbox_tokens').select('refresh_token').eq('mailbox_id', mailboxId).single();
-  if (error || !data) throw new Error('Mailbox is not connected');
+export type MailboxCredential = { refresh_token: string; updated_at: string };
+
+// Fetch the credential and its revision together. A separate revision read can
+// describe a different token when an administrator reconnects during a sync.
+export async function readMailboxCredential(mailboxId: string, db = supabaseAdmin()): Promise<MailboxCredential | null> {
+  const { data, error } = await db.from('mailbox_tokens').select('refresh_token,updated_at').eq('mailbox_id', mailboxId).maybeSingle();
+  if (error) throw new Error('Unable to read mailbox authorization');
+  return data;
+}
+
+export async function gmailFor(mailboxId: string, snapshot?: MailboxCredential | null) {
+  const credential = snapshot === undefined ? await readMailboxCredential(mailboxId) : snapshot;
+  if (!credential?.refresh_token) throw new Error('Mailbox is not connected');
   const o = oauthClient();
-  o.setCredentials({ refresh_token: data.refresh_token });
+  o.setCredentials({ refresh_token: credential.refresh_token });
   return google.gmail({ version: 'v1', auth: o });
 }
 

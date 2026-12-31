@@ -618,3 +618,14 @@ test('Google diagnostics do not disclose raw response, token or error descriptio
   assert.equal(safeGoogleAuthCode({response:{status:401,data:{error:'secret-token'}}}), 'http_401');
   assert.equal(safeGoogleAuthCode(new Error('some secret')), 'google_request_failed');
 });
+
+
+test('the current stored token revision is authoritative even if its timestamp goes backwards', async () => {
+  const { freshState, prepareStateForToken } = await import('../lib/sync-engine.ts');
+  const state = {...freshState({history_id:'123'}), authTokenUpdatedAt:'2026-12-31T06:23:00.001Z', notBefore:999, failures:3, pending:['unsaved']};
+  const revision = '2026-12-31T06:23:00.000Z';
+  const next = prepareStateForToken(state, revision, null, 'invalid_grant');
+  assert.equal(next.authTokenUpdatedAt, revision);
+  assert.equal(next.notBefore, 0);
+  assert.deepEqual(next.pending, ['unsaved']);
+});

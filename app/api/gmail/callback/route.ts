@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { requireMember, isAdmin } from '@/lib/auth';
-import { oauthClient, validateMailboxRefreshToken } from '@/lib/gmail';
+import { oauthClient, readMailboxCredential, validateMailboxRefreshToken } from '@/lib/gmail';
 import { safeGoogleAuthCode } from '@/lib/sync-engine';
 import { mailboxAllowed } from '@/lib/domains';
 import { supabaseAdmin } from '@/lib/supabase/server';
@@ -54,9 +54,18 @@ export async function GET(req: Request) {
   }, { onConflict: 'mailbox_id' });
   if (tokenError) return NextResponse.redirect(`${app}/settings?error=save_failed`);
 
+  // Confirm the token that was refreshed successfully is exactly what the
+  // background worker will read. Do not print either credential.
+  let saved;
+  try { saved = await readMailboxCredential(mb.id, db); }
+  catch { return NextResponse.redirect(`${app}/settings?error=save_failed`); }
+  if (!saved || saved.refresh_token !== tokens.refresh_token) {
+    console.warn('gmail reconnect save verification failed');
+    return NextResponse.redirect(`${app}/settings?error=save_failed`);
+  }
   // The next leased sync notices the new token revision, clears only stale
   // backoff and continues its existing history and pending jobs.
-  console.info('gmail reconnect verified', JSON.stringify({ refresh: 'ok' }));
+  console.info('gmail reconnect verified', JSON.stringify({ refresh: 'ok', revision: saved.updated_at }));
 
   const res = NextResponse.redirect(`${app}/settings?connected=${encodeURIComponent(email)}`);
   res.cookies.delete('g_state');

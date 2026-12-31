@@ -353,3 +353,33 @@ test('saved reconnect resumes a failed mailbox immediately, keeping previously i
   assert.equal(w.mb().last_error, null);
   assert.equal(w.T.messages.filter(m=>m.gmail_message_id==='before-reconnect').length, 1);
 });
+
+
+test('a reconnect during sync preserves the credential snapshot and retries with the actual new token', async () => {
+  const w = world(), now = Date.now(), oldRevision = new Date(now - DAY).toISOString();
+  w.T.mailbox_tokens = [{mailbox_id:ACC, refresh_token:'old-test-token', updated_at:oldRevision}];
+  const snapshots = [];
+  globalThis.__gmail = (mb, snapshot) => { snapshots.push({...snapshot}); return w.g.api; };
+  w.g.add({id:'before', from:client, at:now-DAY});
+  await run(w);
+  const list = w.g.api.users.messages.list;
+  const newRevision = new Date(now).toISOString();
+  w.g.api.users.messages.list = async () => {
+    Object.assign(w.T.mailbox_tokens[0], {refresh_token:'new-test-token', updated_at:newRevision});
+    throw Object.assign(new Error('invalid_grant'), {response:{status:400,data:{error:'invalid_grant'}}});
+  };
+  w.unpause();
+  const result = await runTick();
+  assert.equal(result.mailboxes[ACC_MAIL].status, 'pending');
+  assert.equal(w.mb().last_error, null);
+  assert.equal(w.state().authTokenUpdatedAt, oldRevision);
+  assert.equal(snapshots.at(-1).refresh_token, 'old-test-token');
+  w.g.api.users.messages.list = list;
+  w.g.add({id:'after',from:client,at:now});
+  await runTick();
+  assert.equal(snapshots.at(-1).refresh_token, 'new-test-token');
+  assert.equal(w.state().authTokenUpdatedAt, newRevision);
+  assert.ok(has(w,'before'));
+  assert.ok(has(w,'after'));
+  assert.equal(w.T.messages.filter(m=>m.gmail_message_id==='before').length,1);
+});

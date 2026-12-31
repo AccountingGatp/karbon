@@ -158,7 +158,10 @@ export function prepareStateForToken(state: SyncState, updatedAt?: string | null
   const revision = Date.parse(updatedAt || '');
   if (!Number.isFinite(revision)) return state;
   const previous = Date.parse(state.authTokenUpdatedAt || '');
-  if (Number.isFinite(previous) && revision <= previous) return state;
+  // This is an authoritative snapshot from the database, not an ordered event.
+  // Do not assume timestamps generated on different servers increase strictly;
+  // retain the exact stored text (including sub-millisecond precision).
+  if (state.authTokenUpdatedAt === updatedAt) return state;
   const reconnect = Number.isFinite(previous) || (isInvalidGrant(lastError) && revision > (Date.parse(lastCheckedAt || '') || 0));
   return { ...state, authTokenUpdatedAt: updatedAt!,
     ...(reconnect && !state.quota ? { notBefore: 0, failures: 0 } : {}) };

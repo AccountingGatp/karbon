@@ -1,5 +1,5 @@
 import { supabaseAdmin } from './supabase/server';
-import { gmailFor, hdr, htmlToText, parseAddr, parseList, walk } from './gmail';
+import { gmailFor, readMailboxCredential, type MailboxCredential, hdr, htmlToText, parseAddr, parseList, walk } from './gmail';
 import { decodeEntities, looksAutomated } from './text';
 import { domainOf, mailboxDomains, PUBLIC_DOMAINS } from './domains';
 import { forwardedFromClient } from './forward';
@@ -248,10 +248,10 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean; b
   let skipped: Set<string> | null = null, skippedChanged = false;
   const newlySkipped = new Set<string>();
   const readSkipped = async () => skipped || (skipped = await loadSkipped(db, mb.id, boxes));
-  let gmail: any;
-  async function client() {
-    if (!gmail) gmail = await gmailFor(mb.id);
-    return gmail;
+  let credential: MailboxCredential | null = null;
+  let gmail: Promise<Awaited<ReturnType<typeof gmailFor>>> | undefined;
+  function client() {
+    return gmail ||= gmailFor(mb.id, credential);
   }
   const options = { timeout: 8000, retry: false };
   const history = async (startHistoryId: string, pageToken: string | null) => {
@@ -270,14 +270,14 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean; b
   const result = await runMailboxBatch(mb, {
     now: Date.now,
     load: async () => {
-      const [saved, revision] = await Promise.all([
+      const [saved, snapshot] = await Promise.all([
         loadSyncState(db, mb.id),
-        db.from('mailbox_tokens').select('updated_at').eq('mailbox_id', mb.id).maybeSingle()
+        readMailboxCredential(mb.id, db)
       ]);
-      if (revision.error) throw revision.error;
-      if (!revision.data?.updated_at) return saved;
+      credential = snapshot;
+      if (!snapshot?.updated_at) return saved;
       const current = saved || freshState(mb);
-      const prepared = prepareStateForToken(current, revision.data.updated_at, mb.last_checked_at || mb.last_synced_at, mb.last_error);
+      const prepared = prepareStateForToken(current, snapshot.updated_at, mb.last_checked_at || mb.last_synced_at, mb.last_error);
       if (prepared !== current) await saveSyncState(db, mb.id, prepared);
       return prepared;
     },
@@ -325,6 +325,21 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean; b
   // A waiting retry must not overwrite a previous useful error with a generic one.
   if (result.status === 'backoff' && result.message && !result.message.startsWith('Waiting')) patch.last_error = `Sync paused: ${result.message}`;
   else if (result.status === 'error') patch.last_error = result.message;
+  if (result.status === 'error' && /invalid_grant/i.test(result.message || '')) {
+    const latest = await readMailboxCredential(mb.id, db);
+    const replaced = !!latest && (latest.updated_at !== credential?.updated_at || latest.refresh_token !== credential?.refresh_token);
+    console.warn('gmail sync auth rejected', JSON.stringify({
+      revision: credential?.updated_at || null, latestRevision: latest?.updated_at || null,
+      replaced, code: (result.message || '').match(/\(Google: ([a-z_0-9:]+)\)/)?.[1] || 'invalid_grant'
+    }));
+    if (replaced) {
+      // The next run will use the new credential; never display an error from
+      // the old one as if that new authorization had failed.
+      delete patch.last_error;
+      result.status = 'pending';
+      delete result.message;
+    }
+  }
   else if (!result.retrying && (result.status === 'pending' || result.status === 'complete') && (result.checked || (result.processed || 0) > 0)) patch.last_error = null;
   if (Object.keys(patch).length) {
     let { error } = await db.from('mailboxes').update(patch).eq('id', mb.id);
