@@ -25,7 +25,7 @@ const AppCtx = createContext<Ctx>({
 });
 export const useApp = () => useContext(AppCtx);
 
-const TITLES: [string, string][] = [['/search', 'Search'],['/requests', 'Requests'], ['/help', 'Help'], ['/week', 'My week'], ['/work', 'Work'], ['/contacts', 'Contacts'], ['/settings', 'Settings']];
+const TITLES: [string, string][] = [['/search', 'Search'],['/requests', 'Requests'], ['/help', 'Help'], ['/week', 'My week'], ['/work', 'Work'], ['/contacts', 'Contacts'], ['/archive','Karbon archive'], ['/settings', 'Settings']];
 const BOX_FOLDERS = ['later', 'low', 'scheduled', 'sent', 'cleared'];
 
 // A part of the sidebar that opens and closes smoothly. Closed parts cannot be focused.
@@ -393,6 +393,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             <Fold open={contactsOpen} id="sb-contacts">
               <div className="sb-folders">{contactViews.map(([k, label]) => nb(k === 'my' ? '/contacts' : '/contacts?t=' + k, label, onContacts && contactTab === k, '', 'fold', '', 'c-' + k))}</div>
             </Fold>
+            {(me?.role === 'admin' || me?.role === 'partner') && nb('/archive', 'Karbon archive', path.startsWith('/archive'), '', '', 'brief')}
             {nb('/settings', 'Settings', path.startsWith('/settings'), '', '', 'gear')}
             {nb('/help', 'Help', path.startsWith('/help'), '', '', 'spark')}
             </div>
