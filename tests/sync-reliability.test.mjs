@@ -383,3 +383,68 @@ test('a reconnect during sync preserves the credential snapshot and retries with
   assert.ok(has(w,'after'));
   assert.equal(w.T.messages.filter(m=>m.gmail_message_id==='before').length,1);
 });
+
+test('scheduled idle polling skips only an up-to-date, watched mailbox; manual, push and fallback still import', async () => {
+  const w = world(), now = Date.now(), revision = new Date(now - DAY).toISOString();
+  const oldTopic = process.env.GMAIL_PUBSUB_TOPIC, oldToken = process.env.GMAIL_PUSH_TOKEN;
+  process.env.GMAIL_PUBSUB_TOPIC = 'projects/test/topics/mail';
+  process.env.GMAIL_PUSH_TOKEN = 'test-token';
+  w.T.mailbox_tokens = [{ mailbox_id: ACC, refresh_token: 'test', updated_at: revision }];
+  w.mb().watch_expires_at = new Date(now + 7 * DAY).toISOString();
+  w.T.app_settings.push({ key: 'gmail_push:last_renew', value: String(now) });
+  try {
+    w.g.add({ id: 'existing', from: client, at: now - DAY });
+    await run(w, 3);
+    assert.equal(w.state().mode, 'history');
+    assert.equal(w.state().gap, null);
+    assert.ok(w.state().coveredDays);
+    const before = w.g.stats.units.length;
+    const saved = JSON.stringify(w.state());
+    const checkedAt = w.mb().last_checked_at;
+    await runTick({ idlePolling: true });
+    assert.equal(w.g.stats.units.length, before, 'idle cron makes no Gmail requests');
+    assert.equal(JSON.stringify(w.state()), saved, 'idle cron never changes the import checkpoint');
+    assert.equal(w.mb().last_checked_at, checkedAt, 'idle cron does not pretend to check Gmail');
+
+    w.g.add({ id: 'manual', from: client, at: Date.now() });
+    w.unpause();
+    await runTick();
+    assert.ok(has(w, 'manual'), 'Sync now bypasses idle polling');
+
+    w.g.add({ id: 'push', from: client, at: Date.now() });
+    await quickSync({ emails: [ACC_MAIL], minGapMs: 0 });
+    assert.ok(has(w, 'push'), 'Gmail push bypasses idle polling');
+
+    w.g.add({ id: 'fallback', from: client, at: Date.now() });
+    w.mb().last_checked_at = w.mb().last_synced_at = new Date(Date.now() - 301_000).toISOString();
+    w.unpause();
+    await runTick({ idlePolling: true });
+    assert.ok(has(w, 'fallback'), 'fallback catches mail even if push never arrives');
+    assert.equal(w.T.messages.filter(m => m.gmail_message_id === 'existing').length, 1);
+  } finally {
+    if (oldTopic === undefined) delete process.env.GMAIL_PUBSUB_TOPIC; else process.env.GMAIL_PUBSUB_TOPIC = oldTopic;
+    if (oldToken === undefined) delete process.env.GMAIL_PUSH_TOKEN; else process.env.GMAIL_PUSH_TOKEN = oldToken;
+  }
+});
+
+test('idle polling guard is fail-safe for backlog, watch, credential, retry and reconciliation', async () => {
+  const { canDeferIdlePoll, freshState, RECONCILE_EVERY_MS } = await import('../lib/sync-engine.ts');
+  const now = Date.now(), rev = new Date(now - DAY).toISOString();
+  const mailbox = { history_id: '123', last_synced_at: new Date(now - 1000).toISOString(),
+    last_checked_at: new Date(now - 1000).toISOString(), watch_expires_at: new Date(now + DAY).toISOString() };
+  const state = { ...freshState(mailbox), authTokenUpdatedAt: rev, coveredDays: 30, reconciledAt: now - 1000 };
+  const can = (s = state, m = mailbox, r = rev, enabled = true, days = 30) => canDeferIdlePoll(s, m, r, enabled, now, days);
+  assert.equal(can(), true);
+  for (const patch of [{mode:'initial'}, {pending:['x']}, {pageToken:'next'}, {gap:{}}, {older:{}},
+    {live:{}}, {failures:1}, {quota:true}, {deferred:{x:{retryAt:now, failures:1}}},
+    {reconciledAt:now-RECONCILE_EVERY_MS}, {coveredDays:1}, {baseHistoryId:'122'}]) {
+    assert.equal(can({...state, ...patch}), false);
+  }
+  assert.equal(can(state, mailbox, 'new-token'), false);
+  assert.equal(can(state, mailbox, rev, false), false);
+  assert.equal(can(state, {...mailbox, watch_expires_at: null}), false);
+  assert.equal(can(state, {...mailbox, watch_expires_at: new Date(now + 1000).toISOString()}), false);
+  assert.equal(can(state, {...mailbox, last_error: 'invalid_grant'}), false);
+  assert.equal(can(state, {...mailbox, last_checked_at: new Date(now - 300_000).toISOString()}), false);
+  assert.equal(can(state, mailbox, rev, true, 60), false);
+});

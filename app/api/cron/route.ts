@@ -10,7 +10,7 @@ export async function GET(req: Request) {
   if (!process.env.CRON_SECRET || req.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  const result = await runTick();
+  const result = await runTick({ idlePolling: true });
   // Safe operational signal: useful for confirming cron runs without logging
   // mailbox addresses, Gmail message IDs, subjects, or credentials.
   const boxes = Object.values(result.mailboxes || {}) as any[];

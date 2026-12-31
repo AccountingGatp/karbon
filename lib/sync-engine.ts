@@ -124,6 +124,31 @@ export type Dependencies = {
 };
 export type BatchOptions = { maxMessages?: number; concurrency?: number; quick?: boolean; unitsPerMinute?: number };
 
+// A healthy Gmail push watch lets the scheduled worker check an idle mailbox
+// every five minutes instead of every minute. Never throttle an initial import,
+// a retry, a catch-up, a changed credential, or a due reconciliation.
+export const IDLE_POLL_MS = 5 * 60_000;
+export function canDeferIdlePoll(
+  state: SyncState | null, mailbox: Mailbox & {last_checked_at?: string | null; last_error?: string | null; watch_expires_at?: string | null},
+  tokenRevision: string | undefined, pushConfigured: boolean, now: number, days: number
+): boolean {
+  if (!pushConfigured || !state || state.version !== 2 || state.mode !== 'history' ||
+      !mailbox.history_id || state.baseHistoryId !== mailbox.history_id ||
+      !tokenRevision || state.authTokenUpdatedAt !== tokenRevision || mailbox.last_error ||
+      state.failures || state.quota || state.pending.length || state.pageToken || state.query ||
+      state.targetHistoryId || state.lastPage || state.live || state.gap || state.older ||
+      Object.keys(state.deferred || {}).length || Object.keys(state.tries || {}).length ||
+      (state.coveredDays || 0) < days ||
+      !state.reconciledAt || now - state.reconciledAt >= RECONCILE_EVERY_MS) return false;
+  const checked = Date.parse(mailbox.last_checked_at || '');
+  const synced = Date.parse(mailbox.last_synced_at || '');
+  const expires = Date.parse(mailbox.watch_expires_at || '');
+  // A recently checked but incomplete mailbox must not be treated as idle.
+  return Number.isFinite(checked) && checked <= now && now - checked < IDLE_POLL_MS &&
+    Number.isFinite(synced) && synced <= now && now - synced < IDLE_POLL_MS &&
+    Number.isFinite(expires) && expires > now + IDLE_POLL_MS;
+}
+
 export function errorStatus(e: any): number {
   // Only real HTTP statuses. Database codes such as "23502" are numbers too, and must
   // not be mistaken for a temporary (5xx) server problem.

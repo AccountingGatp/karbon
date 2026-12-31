@@ -6,7 +6,7 @@ import { forwardedFromClient } from './forward';
 import { KAARBON_HEADER } from './send';
 import { realFiles } from './attachments';
 import { ALERT_HEADER } from './sync-alerts';
-import { errorStatus, freshState, prepareStateForToken, getInitialDays, LIST_PAGE_SIZE, NEWEST_COUNT, NEWEST_QUERY, runMailboxBatch, type SyncResult } from './sync-engine';
+import { canDeferIdlePoll, errorStatus, freshState, prepareStateForToken, getInitialDays, LIST_PAGE_SIZE, NEWEST_COUNT, NEWEST_QUERY, runMailboxBatch, type SyncResult } from './sync-engine';
 import {
   acquireSyncLease, releaseSyncLease, acquireMailboxLease, releaseMailboxLease, loadSyncState, saveSyncState,
   readSetting, writeSetting, mailPrefs, lockMessage, loadSkipped, saveSkipped
@@ -242,7 +242,7 @@ function unitsPerMinute() {
 }
 
 // `boxes`: ids of all switched-on mailboxes.
-async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean; boxes: string[] }): Promise<SyncResult> {
+async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean; boxes: string[]; idlePolling?: boolean }): Promise<SyncResult> {
   const db = supabaseAdmin();
   const boxes = [...opts.boxes].sort().join(',');
   let skipped: Set<string> | null = null, skippedChanged = false;
@@ -267,14 +267,21 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean; b
     const r = await (await client()).users.messages.list({ userId: 'me', q, maxResults: LIST_PAGE_SIZE, pageToken: pageToken || undefined }, options);
     return { ids: (r.data.messages || []).map((x: any) => x.id), nextPageToken: r.data.nextPageToken };
   };
+  const days = getInitialDays(process.env.INITIAL_SYNC_DAYS);
+  // This function already holds a mailbox lease. Read the same checkpoint and
+  // atomic credential snapshot as before, then only skip a proven idle poll.
+  const [saved, snapshot] = await Promise.all([
+    loadSyncState(db, mb.id),
+    readMailboxCredential(mb.id, db)
+  ]);
+  credential = snapshot;
+  if (opts.idlePolling && !opts.quick && canDeferIdlePoll(saved, mb, snapshot?.updated_at,
+      !!process.env.GMAIL_PUBSUB_TOPIC && !!process.env.GMAIL_PUSH_TOKEN, Date.now(), days)) {
+    return { status: 'complete', imported: 0, checked: false } as SyncResult;
+  }
   const result = await runMailboxBatch(mb, {
     now: Date.now,
     load: async () => {
-      const [saved, snapshot] = await Promise.all([
-        loadSyncState(db, mb.id),
-        readMailboxCredential(mb.id, db)
-      ]);
-      credential = snapshot;
       if (!snapshot?.updated_at) return saved;
       const current = saved || freshState(mb);
       const prepared = prepareStateForToken(current, snapshot.updated_at, mb.last_checked_at || mb.last_synced_at, mb.last_error);
@@ -312,7 +319,7 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean; b
       }).eq('id', mb.id);
       if (error) throw error;
     }
-  }, deadline, getInitialDays(process.env.INITIAL_SYNC_DAYS), { quick: !!opts.quick, unitsPerMinute: unitsPerMinute() });
+  }, deadline, days, { quick: !!opts.quick, unitsPerMinute: unitsPerMinute() });
   if (skippedChanged) {
     try { const all = await readSkipped(); newlySkipped.forEach(x => all.add(x)); await saveSkipped(db, mb.id, boxes, all); }
     catch (e: any) { console.error('could not remember skipped mail', e?.message); }
@@ -396,7 +403,7 @@ export async function quickSync(o: { mailboxIds?: string[]; emails?: string[]; s
 
 // Every entry point uses this leased, bounded tick. The lease also prevents two
 // overlapping cron/manual runs from sending the same scheduled email concurrently.
-export async function runTick() {
+export async function runTick(options: { idlePolling?: boolean } = {}) {
   const db = supabaseAdmin();
   const started = Date.now();
   const deadline = started + 45_000; // leave headroom under Vercel's 60s limit
@@ -429,7 +436,7 @@ export async function runTick() {
     for (const mb of ordered) {
       if (Date.now() + 10_000 >= deadline) break;
       try {
-        const result = await withMailboxLease(mb.id, () => syncMailbox(mb, deadline, { boxes: all.map((m: any) => m.id) }));
+        const result = await withMailboxLease(mb.id, () => syncMailbox(mb, deadline, { boxes: all.map((m: any) => m.id), idlePolling: options.idlePolling }));
         if (!result) { out.mailboxes[mb.email] = { status: 'busy', imported: 0 }; continue; }
         out.synced[mb.email] = result.imported;
         out.mailboxes[mb.email] = result;
