@@ -1136,3 +1136,8 @@ main:has(> .work-page){overflow:hidden;padding-bottom:14px}
   .work-detail-body .project-task-title{font-size:14px}
   .work-detail-body .project-task-check{flex-basis:36px;width:36px}
 }
+
+/* Triage: new arrivals never force a page reload or interrupt the open conversation. */
+.triage-refresh{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.triage-new-mail{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px max(16px,1.6vw);border-bottom:1px solid var(--ln);background:#eef4ff;color:#19459c;font-size:13px;font-weight:600}
+.triage-new-mail button{margin-left:auto;border-color:#bdcdf0;color:#19459c;background:#fff}

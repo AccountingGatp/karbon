@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { google } from 'googleapis';
 import { requireMember, isAdmin } from '@/lib/auth';
 import { oauthClient } from '@/lib/gmail';
+import { isInvalidGrant } from '@/lib/sync-engine';
 import { mailboxAllowed } from '@/lib/domains';
 import { supabaseAdmin } from '@/lib/supabase/server';
 
@@ -19,7 +20,12 @@ export async function GET(req: Request) {
   if (!code || !state || state !== cookies().get('g_state')?.value) return NextResponse.redirect(`${app}/settings?error=state`);
 
   const o = oauthClient();
-  const { tokens } = await o.getToken(code);
+  let tokens;
+  try { ({ tokens } = await o.getToken(code)); }
+  catch (e) {
+    if (isInvalidGrant(e)) return NextResponse.redirect(`${app}/settings?error=invalid_grant`);
+    throw e;
+  }
   if (!tokens.refresh_token) return NextResponse.redirect(`${app}/settings?error=no_refresh_token`);
   o.setCredentials(tokens);
   const profile = await google.gmail({ version: 'v1', auth: o }).users.getProfile({ userId: 'me' });

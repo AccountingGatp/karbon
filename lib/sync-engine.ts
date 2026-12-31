@@ -128,6 +128,12 @@ export function errorStatus(e: any): number {
   const n = Number(e?.response?.status || e?.status || e?.code || 0);
   return n >= 100 && n < 600 ? n : 0;
 }
+// Google sometimes exposes the OAuth error as structured response data rather
+// than the exception message. Keep only a safe, actionable status for the UI.
+export function isInvalidGrant(e: any): boolean {
+  return e?.response?.data?.error === 'invalid_grant' || /\binvalid_grant\b/i.test(String(e?.message || e));
+}
+export const RECONNECT_MESSAGE = 'invalid_grant: Gmail authorization is no longer valid. Reconnect this mailbox in Settings.';
 export function isQuotaError(e: any): boolean {
   const reasons = e?.response?.data?.error?.errors?.map((x: any) => x.reason).join(' ') || '';
   return errorStatus(e) === 429 ||
@@ -510,6 +516,7 @@ export async function runMailboxBatch(
         d.now() + Math.min(5 * 60_000, WINDOW_MS * state.failures + 5_000));
     } else state.notBefore = Math.max(state.notBefore, d.now() + retryDelay(state.failures));
     await d.save(state);
+    if (isInvalidGrant(e)) return result('error', RECONNECT_MESSAGE);
     if (isQuotaError(e)) return result('backoff', 'Gmail rate limit reached; import will resume automatically.');
     if (isTransient(e)) return result('backoff', 'Temporary Gmail/network error; import will resume automatically.');
     return result('error', String(e?.message || e).slice(0, 400));

@@ -10,6 +10,7 @@ import { newTeamRegistration, normalizedEmail, pendingTeamRows, type PendingTeam
 const ERR: Record<string, string> = {
   not_allowed: 'Only admins and partners can connect mailboxes.',
   state: 'The Google sign-in expired. Please try again.',
+  invalid_grant: 'Google rejected this sign-in. Connect the same Gmail mailbox again.',
   no_refresh_token: 'Google did not grant offline access. Remove the app at myaccount.google.com/permissions and connect again.',
   wrong_domain: 'That mailbox is not on an allowed domain. Add its domain to ALLOWED_MAILBOX_DOMAINS (see SETUP.md).',
   save_failed: 'Could not save the mailbox. Check the database setup.'
@@ -59,6 +60,7 @@ function Settings() {
   // What a mailbox is doing, in plain words.
   const statusOf = (m: any) => {
     if (m.sync_enabled === false) return <span className="mu">Off</span>;
+    if (/invalid_grant/i.test(m.last_error || '')) return <span style={{ color: 'var(--rd)' }} title="Google authorization is no longer valid. Reconnect the same Gmail account.">Gmail reconnect required {admin && <a href="/api/gmail/connect">· Reconnect</a>}</span>;
     if (m.last_error && !m.last_error.startsWith('Sync paused:')) return <span style={{ color: 'var(--rd)' }} title={m.last_error}>Problem: {m.last_error}</span>;
     if (m.last_error) return <span className="mu" title={m.last_error}>{/rate limit/i.test(m.last_error) ? 'Gmail limit · automatically retrying' : 'Temporary sync issue · automatically retrying'}</span>;
     if (m.last_checked_at && Date.now() - Date.parse(m.last_checked_at) > 5 * 60_000) return <span className="mu">Waiting for the next Gmail check</span>;

@@ -294,3 +294,37 @@ test('the alert email itself does not appear in Triage', async () => {
   await run(w, 1);
   assert.equal(w.T.messages.length, 0);
 });
+
+test('OAuth invalid_grant is recognized from both structured Google responses and legacy messages', async () => {
+  const { isInvalidGrant, RECONNECT_MESSAGE } = await import('../lib/sync-engine.ts');
+  assert.equal(isInvalidGrant({response: {data: {error: 'invalid_grant'}}}), true);
+  assert.equal(isInvalidGrant(new Error('invalid_grant')), true);
+  assert.equal(isInvalidGrant(new Error('ECONNRESET')), false);
+  assert.match(RECONNECT_MESSAGE, /Reconnect this mailbox/);
+});
+
+test('Gmail push watches are renewed daily, not only when about to expire', async () => {
+  const { renewWatches } = await import('../lib/gmail-push.ts');
+  const { supabaseAdmin } = await import('./helpers/fake-server.mjs');
+  const w = world(), now = Date.now();
+  const oldTopic = process.env.GMAIL_PUBSUB_TOPIC, oldToken = process.env.GMAIL_PUSH_TOKEN;
+  process.env.GMAIL_PUBSUB_TOPIC = 'projects/test/topics/mail';
+  process.env.GMAIL_PUSH_TOKEN = 'test-token';
+  let calls = 0, clock = now;
+  w.g.api.users.watch = async () => { calls++; return {data: {expiration: String(clock + 7 * DAY)}}; };
+  try {
+    const db = supabaseAdmin();
+    await renewWatches(db, clock);
+    assert.equal(calls, 1);
+    clock += 2 * 60 * 60_000;
+    await renewWatches(db, clock);
+    assert.equal(calls, 1);
+    clock = now + DAY + 1;
+    await renewWatches(db, clock);
+    assert.equal(calls, 2);
+    assert.equal(w.mb().watch_expires_at, new Date(clock + 7 * DAY).toISOString());
+  } finally {
+    if (oldTopic === undefined) delete process.env.GMAIL_PUBSUB_TOPIC; else process.env.GMAIL_PUBSUB_TOPIC = oldTopic;
+    if (oldToken === undefined) delete process.env.GMAIL_PUSH_TOKEN; else process.env.GMAIL_PUSH_TOKEN = oldToken;
+  }
+});

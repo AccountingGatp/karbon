@@ -1,4 +1,5 @@
 const P: Record<string, string> = {
+  refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0111.8-1L20 9M4 15l2.1 3A7 7 0 0018 17"/>',
   inbox: '<path d="M3 13h5l2 3h4l2-3h5"/><path d="M5 5h14l2 8v6H3v-6z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   down: '<path d="M12 5v14M6 13l6 6 6-6"/>',

@@ -116,7 +116,8 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     });
   }, []);
   const reloadMailboxes = useCallback(async () => {
-    const { data } = await sb().from('mailboxes').select('*').order('position').order('email');
+    const { data, error } = await sb().from('mailboxes').select('*').order('position').order('email');
+    if (error) return; // a network failure must not empty a working inbox
     const list = data || [];
     setMailboxes(list);
     await loadClientNames(Array.from(new Set([...list.map((m: any) => m.client_id).filter(Boolean), ...Array.from(namesFor.current)])) as string[], true);

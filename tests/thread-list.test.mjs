@@ -103,3 +103,18 @@ test('assigned-to scope: me, a person, unassigned, and realtime moves', async ()
   assert.notEqual(scopeKey(mine), scopeKey(S()));
   assert.notEqual(scopeKey(mine), scopeKey(withAssignee(S(), null)));
 });
+
+test('new inbox arrivals are held without delaying existing thread edits or other folders', async () => {
+  const { shouldHoldNewThread } = await import('../lib/thread-list.ts');
+  const row = T('new', '3');
+  const visible = new Set(['old']);
+  const staged = new Map();
+  assert.equal(shouldHoldNewThread(row, S(), visible, new Set(['new']), staged), true);
+  staged.set('new', 1);
+  assert.equal(shouldHoldNewThread(row, S(), visible, new Set(), staged), true);
+  assert.equal(shouldHoldNewThread({...row, folder: 'cleared'}, S(), visible, new Set(), staged), false);
+  assert.equal(shouldHoldNewThread({...row, mailbox_id: 'outside'}, S(), visible, new Set(['new']), staged), false);
+  assert.equal(shouldHoldNewThread(T('old', '4'), S(), visible, new Set(['old']), staged), false);
+  assert.equal(shouldHoldNewThread(row, S(), visible, new Set(), new Map()), false);
+  assert.equal(shouldHoldNewThread({...row, has_outbound: true}, S('sent'), visible, new Set(['new']), staged), false);
+});

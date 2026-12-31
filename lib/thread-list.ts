@@ -99,3 +99,10 @@ export function scopeMailboxIds(mailboxes: Box[], clientId?: string | null, mail
 
 export const scopeKey = (s: Scope) =>
   [s.folder, Array.from(s.mailboxIds).sort().join(','), s.clientIds ? 'c:' + Array.from(s.clientIds).sort().join(',') : '', Array.from(s.clientBoxIds || []).sort().join(','), s.unsorted ? 'u' : '', s.groupId || '', s.memberId || '', s.assignee === undefined ? '' : 'a:' + (s.assignee ?? 'none'), JSON.stringify(Array.from(s.participantEmails || []).sort())].join('|');
+
+// Hold newly arrived inbox conversations for the refresh banner. Existing rows
+// and non-inbox views retain live edits; a staged row leaving scope is discarded.
+export function shouldHoldNewThread(row: ThreadRow, scope: Scope, visible: Set<string>, inserted: Set<string>, staged: Map<string, number>): boolean {
+  return scope.folder === 'inbox' && inScope(row, scope) && !visible.has(row.id)
+    && (inserted.has(row.id) || staged.has(row.id));
+}

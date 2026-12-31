@@ -154,9 +154,9 @@ Kaarbon sorts every email into a client automatically, so one shared mailbox doe
 
 ### Live mail (like Karbon)
 
-- **Triage checks Gmail itself** when someone opens it and every minute while it is open, so new mail shows within about a minute. The line next to the assignee filter says **Live · checked 1 minute ago**. If it turns red (*Not synced for …*), click it to see the problem in Settings.
+- **Triage loads from Supabase immediately and checks Gmail on entry or explicit Refresh.** New conversations are announced in a non-blocking banner; existing conversations continue updating live. The browser no longer polls Gmail or automatically reloads the inbox. A refresh is offered after five minutes or a realtime connection failure. The line next to the assignee filter says **Live · checked 1 minute ago**. If it turns red (*Not synced for …*), click it to see the problem in Settings.
 - **Settings → Mailboxes** shows **Last checked** for each mailbox (red after 15 minutes without a check) and the import progress.
-- **Latest mail first:** every check (the one-minute job, Triage's one-minute check and Gmail push) starts with the newest 100 emails in Gmail and brings in any that are missing, before anything else. So the newest email always shows, even while a big first import is still running.
+- **Latest mail first:** every check (the one-minute job, Triage's on-entry/manual check and Gmail push) starts with the newest 100 emails in Gmail and brings in any that are missing, before anything else. So the newest email always shows, even while a big first import is still running.
 - **Daily check for missed mail:** once a day Kaarbon compares the last 7 days of Gmail with what it has saved and imports anything missing. Settings shows *Checking for missed mail* while it runs. The first check covers the whole import period (`INITIAL_SYNC_DAYS`).
 - **Not spam:** an email moved out of Spam or Trash in Gmail is imported at that point.
 - **Alert email (optional):** set `SYNC_ALERT_EMAIL` in Vercel and redeploy. If a mailbox has not reached Gmail for about 30 minutes, those people get an email, repeated once a day until it is fixed. It is sent from another connected mailbox that still works, so it needs at least two. It cannot warn you if the background job itself is not running.
@@ -180,7 +180,7 @@ Gmail can tell the app the moment mail arrives. This uses Google Cloud Pub/Sub, 
 5. **Pub/Sub → Subscriptions → Create subscription** on that topic: delivery type **Push**, endpoint `https://APP_URL_HERE/api/gmail/push?token=YOUR_PUSH_TOKEN`, acknowledgement deadline **60 seconds**.
 6. In Vercel, add `GMAIL_PUBSUB_TOPIC` (the full topic name) and `GMAIL_PUSH_TOKEN` (your string), then redeploy.
 
-Within an hour the background job asks Gmail to watch every connected mailbox and renews that daily. To turn it off, remove the two variables. Everything else keeps working without push.
+Within an hour the background job asks Gmail to watch every connected mailbox and renews each watch daily. If a watch fails, the background sync remains the fallback. Google may still revoke OAuth authorization; if Settings says Gmail reconnect required, connect the same mailbox again (no existing mail is deleted). To turn it off, remove the two variables. Everything else keeps working without push.
 
 ### Replying from another email ID (for example nikhar@ instead of accounting@)
 

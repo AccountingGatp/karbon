@@ -7,7 +7,7 @@ import { useApp } from '@/components/Shell';
 import { Av, Ic, LabelChip, fut, rel } from '@/components/icons';
 import ThreadPane, { destFolder, moveThreads, snoozeUntil } from '@/components/ThreadPane';
 import { decodeEntities } from '@/lib/text';
-import { assigneeFilter, buildScope, inScope, mergeRows, nextSelection, scopeKey, withAssignee, type Scope } from '@/lib/thread-list';
+import { assigneeFilter, buildScope, inScope, mergeRows, nextSelection, scopeKey, withAssignee, shouldHoldNewThread, type Scope } from '@/lib/thread-list';
 import { prefetchThread } from '@/lib/thread-cache';
 import { groupSelection } from '@/lib/triage-groups';
 
@@ -62,6 +62,11 @@ function Triage() {
   const scopeRef = useRef(scope); scopeRef.current = scope;
   const keyRef = useRef(key); keyRef.current = key;
   const loadSequence = useRef(0);
+  const pendingMail = useRef(new Map<string, number>());
+  const mailRevision = useRef(0);
+  const [newMailCount, setNewMailCount] = useState(0);
+  const [refreshSuggested, setRefreshSuggested] = useState(false);
+  const lastListRefresh = useRef(Date.now());
 
   const [rows, setRows] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
@@ -93,21 +98,33 @@ function Triage() {
   }, [f, idsKey, scope]);
 
   // Full load only when the folder or mailbox scope changes; quiet reloads keep the list on screen.
-  const load = useCallback(async (quiet = false) => {
+  const load = useCallback(async (quiet = false, more = 0) => {
     if (!mailboxesReady) return;
     const sequence = ++loadSequence.current;
-    if (!idsKey) { setRows([]); setTotal(0); setLoading(false); return; }
+    if (!idsKey) { setRows([]); setTotal(0); setLoading(false); return true; }
     if (!quiet) setLoading(true);
-    const size = Math.max(PAGE, quiet ? rowsRef.current.length : 0);
+    const revision = mailRevision.current;
+    const size = Math.max(PAGE, quiet ? rowsRef.current.length + pendingMail.current.size + more : 0);
     const { data, error, count } = await query({ count: 'exact' }).range(0, size - 1);
     if (sequence !== loadSequence.current || keyRef.current !== key) return;
-    if (error) { toast('Could not load emails: ' + error.message); setLoading(false); return; }
+    if (error) { toast('Could not load emails: ' + error.message); setLoading(false); return false; }
     setRows(data || []);
     setTotal(count ?? (data || []).length);
     setLoading(false);
+    // A new event during this request remains pending until the next refresh.
+    for (const [id, version] of pendingMail.current) {
+      if (version <= revision || (data || []).some((row: any) => row.id === id)) pendingMail.current.delete(id);
+    }
+    setNewMailCount(pendingMail.current.size);
+    lastListRefresh.current = Date.now();
+    setRefreshSuggested(false);
+    return true;
   }, [mailboxesReady, idsKey, query, toast, key]);
 
-  useEffect(() => { setChk([]); setRows([]); setTotal(0); setMoreBusy(false); load(false); }, [load]);
+  useEffect(() => {
+    pendingMail.current.clear(); setNewMailCount(0); setRefreshSuggested(false);
+    setChk([]); setRows([]); setTotal(0); setMoreBusy(false); load(false);
+  }, [load]);
   useEffect(() => { setSel(pre); }, [pre, f, g, mbp, grp, member, asParam]);
   const setAssigneeView = (v: string) => {
     const u = new URLSearchParams(sp.toString());
@@ -142,6 +159,12 @@ function Triage() {
 
   const loadMore = async () => {
     setMoreBusy(true);
+    // New mail changes the database offset. Refresh the expanded window instead
+    // of skipping or duplicating rows while the notification is pending.
+    if (pendingMail.current.size || refreshSuggested) {
+      try { await load(true, PAGE); } finally { if (keyRef.current === key) setMoreBusy(false); }
+      return;
+    }
     const from = rowsRef.current.length;
     const { data, error } = await query().range(from, from + PAGE - 1);
     if (keyRef.current !== key) return;
@@ -155,29 +178,53 @@ function Triage() {
     if (!mailboxesReady) return;
     const pending = new Set<string>();
     const removed = new Set<string>();
+    const inserted = new Set<string>();
     let timer: any;
-    let alive = true;
+    let alive = true, flushing = false;
     const flush = async () => {
-      const ids = Array.from(pending); pending.clear();
-      const gone = Array.from(removed); removed.clear();
-      let fresh: any[] = [];
-      if (ids.length) {
-        const { data } = await sb().from('threads').select(SELECT).in('id', ids);
-        fresh = data || [];
-        const got = new Set(fresh.map(r => r.id));
-        ids.forEach(id => { if (!got.has(id)) gone.push(id); });
+      if (flushing || !alive) return;
+      flushing = true;
+      try {
+        const ids = Array.from(pending); pending.clear();
+        const gone = Array.from(removed); removed.clear();
+        const newIds = new Set(inserted); inserted.clear();
+        let fresh: any[] = [];
+        if (ids.length) {
+          const { data, error } = await sb().from('threads').select(SELECT).in('id', ids);
+          if (!alive || keyRef.current !== key) return;
+          if (error) { setRefreshSuggested(true); return; } // a failed read isn't a deletion
+          fresh = data || [];
+          const got = new Set(fresh.map(r => r.id));
+          ids.forEach(id => { if (!got.has(id)) gone.push(id); });
+        }
+        if (!alive || keyRef.current !== key) return;
+        // Keep new inbox conversations out of the visible list until requested,
+        // but apply edits, moves, assignments and deletions for live collaboration.
+        const visible = new Set(rowsRef.current.map(r => r.id));
+        gone.forEach(id => pendingMail.current.delete(id));
+        const immediate = fresh.filter(row => {
+          if (shouldHoldNewThread(row, scopeRef.current, visible, newIds, pendingMail.current)) {
+            pendingMail.current.set(row.id, ++mailRevision.current);
+            return false;
+          }
+          pendingMail.current.delete(row.id);
+          return true;
+        });
+        setNewMailCount(pendingMail.current.size);
+        setRows(rs => {
+          const before = new Set(rs.map(r => r.id));
+          const next = mergeRows(rs, immediate, scopeRef.current, gone);
+          const after = new Set(next.map(r => r.id));
+          let delta = 0;
+          after.forEach(id => { if (!before.has(id)) delta++; });
+          before.forEach(id => { if (!after.has(id)) delta--; });
+          if (delta) setTotal(t => Math.max(next.length, t + delta));
+          return next;
+        });
+      } finally {
+        flushing = false;
+        if (alive && (pending.size || removed.size)) { clearTimeout(timer); timer = setTimeout(flush, 300); }
       }
-      if (!alive || keyRef.current !== key) return;
-      setRows(rs => {
-        const before = new Set(rs.map(r => r.id));
-        const next = mergeRows(rs, fresh, scopeRef.current, gone);
-        const after = new Set(next.map(r => r.id));
-        let delta = 0;
-        after.forEach(id => { if (!before.has(id)) delta++; });
-        before.forEach(id => { if (!after.has(id)) delta--; });
-        if (delta) setTotal(t => Math.max(next.length, t + delta));
-        return next;
-      });
     };
     const ch = sb().channel('triage-live-' + Math.random().toString(36).slice(2))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'threads' }, (p: any) => {
@@ -185,17 +232,28 @@ function Triage() {
         const id = row?.id || p.old?.id;
         if (!id) return;
         if (p.eventType === 'DELETE') removed.add(id);
-        else if (scopeRef.current.mailboxIds.has(row.mailbox_id) || rowsRef.current.some(r => r.id === id)) pending.add(id);
+        else if (row && (scopeRef.current.mailboxIds.has(row.mailbox_id) || rowsRef.current.some(r => r.id === id))) {
+          pending.add(id);
+          if (p.eventType === 'INSERT') inserted.add(id);
+        }
         else return;
         clearTimeout(timer); timer = setTimeout(flush, 300);
       })
-      .subscribe();
-    // Self-heal if the connection dropped while the tab was in the background.
-    const onFocus = () => load(true);
-    window.addEventListener('focus', onFocus);
-    const iv = setInterval(() => { if (document.visibilityState === 'visible') load(true); }, 120000);
-    return () => { alive = false; clearTimeout(timer); sb().removeChannel(ch); window.removeEventListener('focus', onFocus); clearInterval(iv); };
-  }, [mailboxesReady, load, key]);
+      .subscribe(status => {
+        if (!alive) return;
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') setRefreshSuggested(true);
+      });
+    // A dropped socket or a long-lived tab can miss events. Offer a refresh
+    // without moving the rows or interrupting the conversation being edited.
+    const offerRefresh = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastListRefresh.current >= 5 * 60_000) setRefreshSuggested(true);
+    };
+    window.addEventListener('focus', offerRefresh);
+    const onOnline = () => setRefreshSuggested(true);
+    window.addEventListener('online', onOnline);
+    const iv = setInterval(offerRefresh, 30_000);
+    return () => { alive = false; clearTimeout(timer); sb().removeChannel(ch); window.removeEventListener('focus', offerRefresh); window.removeEventListener('online', onOnline); clearInterval(iv); };
+  }, [mailboxesReady, key]);
 
   const all = useMemo(() => rows.filter(t => {
     if (!q) return true;
@@ -278,37 +336,56 @@ function Triage() {
   const n = chk.length;
   const shownTotal = Math.max(total, rows.length);
   const noMailbox = mailboxesReady && !idsKey;
-  // Live mail: while Triage is open, ask Gmail for new mail now and every minute
-  // (shared by the team: each mailbox is checked at most every 30 seconds).
+  // One quick check on entry and on explicit refresh. Cron and Gmail push own
+  // continuous sync; browser tabs no longer poll Gmail or reload the list.
   const [, tick] = useState(0);
   const [checking, setChecking] = useState(false);
+  const checkInFlight = useRef<Promise<void> | null>(null);
+  const mounted = useRef(false);
   const quietLoadRef = useRef(load); quietLoadRef.current = load;
-  useEffect(() => {
-    let alive = true, running = false;
-    const kick = async () => {
-      if (running || document.visibilityState !== 'visible') return;
-      running = true; setChecking(true);
+  const checkGmail = useCallback(() => {
+    if (!mounted.current) return Promise.resolve();
+    if (checkInFlight.current) return checkInFlight.current;
+    setChecking(true);
+    const work = (async () => {
       try {
         const response = await fetch('/api/sync/kick', { method: 'POST' });
-        if (alive) {
-          await reloadMailboxes();
-          if (response.ok) {
-            // Realtime normally updates the rows; a quiet reload also catches
-            // imports if the Realtime socket was disconnected.
-            await quietLoadRef.current(true);
-          }
-        }
+        if (!mounted.current) return;
+        if (!response.ok) { setRefreshSuggested(true); return; }
+        const result = await response.json();
+        if (mounted.current && Object.values(result.mailboxes || {}).some((box: any) => box?.imported > 0)) setRefreshSuggested(true);
+      } catch { if (mounted.current) setRefreshSuggested(true); }
+      finally {
+        checkInFlight.current = null;
+        if (mounted.current) { setChecking(false); void reloadMailboxes(); }
       }
-      catch { /* the background run is the safety net */ }
-      finally { running = false; if (alive) setChecking(false); }
-    };
-    kick();
-    const every = setInterval(kick, 60_000);
-    const clock = setInterval(() => tick(x => x + 1), 30_000);
-    const onVis = () => { if (document.visibilityState === 'visible') kick(); };
-    document.addEventListener('visibilitychange', onVis);
-    return () => { alive = false; clearInterval(every); clearInterval(clock); document.removeEventListener('visibilitychange', onVis); };
+    })();
+    checkInFlight.current = work;
+    return work;
   }, [reloadMailboxes]);
+  useEffect(() => {
+    mounted.current = true;
+    if (document.visibilityState === 'visible') void checkGmail();
+    // Lightweight status only: no Gmail request and no inbox reload.
+    const status = () => { if (document.visibilityState === 'visible') { tick(x => x + 1); void reloadMailboxes(); } };
+    const clock = setInterval(status, 60_000);
+    window.addEventListener('focus', status);
+    return () => { mounted.current = false; clearInterval(clock); window.removeEventListener('focus', status); };
+  }, [checkGmail, reloadMailboxes]);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshInbox = async (check = false) => {
+    if (refreshing) return;
+    setRefreshing(true);
+    const startKey = keyRef.current;
+    try {
+      // A banner with imported mail needs only a fast database read. An
+      // explicit check also asks Gmail before loading, including if push is off.
+      if (check) await checkGmail();
+      if (!mounted.current || keyRef.current !== startKey) return;
+      const loaded = await quietLoadRef.current(true);
+      if (loaded && keyRef.current === startKey) refreshCounts();
+    } finally { if (mounted.current) setRefreshing(false); }
+  };
   // One plain-language status line for all watched mailboxes, worst news first.
   const watched = mailboxes.filter((m: any) => m.sync_enabled !== false);
   const short = (m: any) => m.label || String(m.email).split('@')[0];
@@ -319,6 +396,8 @@ function Triage() {
     // The database update for live status has not been run yet.
     if (watched.some((m: any) => !('last_checked_at' in m)))
       return { cls: 'bad', text: 'Live status needs the latest database update', href: '/settings', tip: 'An admin runs supabase/migrations/20261221100000_live_sync.sql in Supabase → SQL Editor (see SETUP.md). Mail keeps arriving meanwhile.' };
+    const authProblem = watched.find((m: any) => /invalid_grant/i.test(m.last_error || ''));
+    if (authProblem) return { cls: 'bad', text: `${short(authProblem)}: Gmail reconnect required`, href: '/settings', tip: 'Google rejected authorization. Reconnect this mailbox in Settings.' };
     const stale = watched.filter((m: any) => lastOf(m) && Date.now() - lastOf(m) > 15 * 60_000);
     const failing = watched.filter((m: any) => m.last_error && (!lastOf(m) || Date.now() - lastOf(m) > 10 * 60_000));
     const problem = failing[0] || stale[0];
@@ -328,7 +407,7 @@ function Triage() {
     const fresh = watched.filter((m: any) => !lastOf(m));
     if (fresh.length) return { cls: 'busy', text: checking ? `Connecting ${short(fresh[0])}…` : `Connecting ${short(fresh[0])} — first mail in a minute or two` };
     const oldest = Math.min(...watched.map(lastOf));
-    // The every-minute check runs quietly; only say so when the last check is not recent.
+    // Only show a busy status when checking and the last check is not recent.
     if (checking && Date.now() - oldest > 2 * 60_000) return { cls: 'busy', text: 'Checking for new mail…' };
     const importing = watched.find((m: any) => m.sync_note);
     const n = importing && /([\d,]+) imported/.exec(importing.sync_note || '');
@@ -358,11 +437,19 @@ function Triage() {
         )}
         <span className="sp" />
         {scope.unsorted && <button className="sortnow" onClick={sortNow} disabled={sorting}>{sorting ? 'Sorting…' : 'Sort into clients'}</button>}
+        <button className="triage-refresh" onClick={() => refreshInbox(true)} disabled={refreshing || !mailboxesReady || loading} title="Refresh the current inbox without reloading the page"><Ic k="refresh" />{refreshing ? 'Refreshing…' : 'Refresh'}</button>
         <div className="seg">
           <button className={view === 'list' ? 'on' : ''} onClick={() => setView('list')}>List</button>
           <button className={view === 'split' ? 'on' : ''} onClick={() => setView('split')}>Split</button>
         </div>
       </div>
+      {(newMailCount > 0 || refreshSuggested) && (
+        <div className="triage-new-mail" role="status" aria-live="polite">
+          <Ic k="mail" />
+          <span>{newMailCount ? `${newMailCount} new conversation${newMailCount === 1 ? '' : 's'} available` : 'Refresh to check for the latest conversations'}</span>
+          <button onClick={() => refreshInbox(!newMailCount)} disabled={refreshing || loading}>{refreshing ? 'Refreshing…' : 'Refresh inbox'}</button>
+        </div>
+      )}
       <div className="tgb">
         <input type="checkbox" aria-label="Select all" checked={n > 0 && n === list.length} onChange={e => setChk(e.target.checked ? list.map(t => t.id) : [])} />
         <span>{n ? `${n} selected` : 'No items selected'}</span>
