@@ -1,9 +1,12 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { sb } from '@/lib/supabase/client';
 import { TEMPLATES } from '@/lib/templates';
+import { writeSop } from '@/lib/work-projects';
 import { useApp } from './Shell';
 import { today } from './icons';
+
+type LegacyTemplate = { id: string; name: string; description: string };
 
 // Creates a work item with a template checklist. If a thread is given, links the email to it.
 export default function CreateWork({ thread, clients, initialClient, taskMode = false, onClose, onDone }: { thread?: any; clients: any[]; initialClient?: string; taskMode?: boolean; onClose: () => void; onDone: (id: string) => void }) {
@@ -15,16 +18,38 @@ export default function CreateWork({ thread, clients, initialClient, taskMode = 
   const [due, setDue] = useState(taskMode ? '' : today(7));
   const [rec, setRec] = useState(TEMPLATES[taskMode ? 'custom' : 'gst'].recurrence);
   const [busy, setBusy] = useState(false);
+  const [legacy, setLegacy] = useState<LegacyTemplate[]>([]);
+  const [catalogError, setCatalogError] = useState(false);
+  const [copyDescription, setCopyDescription] = useState(false);
+  const selectedLegacy = legacy.find(t => t.id === k);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/work-templates', { signal: controller.signal, cache: 'no-store' })
+      .then(r => { if (!r.ok) throw new Error('Catalog unavailable'); return r.json(); })
+      .then(data => { if (!controller.signal.aborted) setLegacy(data.templates || []); })
+      .catch(() => { if (!controller.signal.aborted) setCatalogError(true); });
+    return () => controller.abort();
+  }, []);
+
+  const chooseTemplate = (key: string) => {
+    const next = legacy.find(t => t.id === key);
+    setK(key);
+    setRec(TEMPLATES[key]?.recurrence || 'None');
+    setCopyDescription(false);
+    if (next && (!title.trim() || title === selectedLegacy?.name)) setTitle(next.name);
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+    if (!TEMPLATES[k] && !selectedLegacy) return toast('Select a valid template');
     setBusy(true);
     const { data: w, error } = await sb().from('work_items').insert({
-      title: title.trim(), client_id: client || null, template: k, assignee: who || null, due_date: due || null, recurrence: rec, created_by: me.id
+      title: title.trim(), client_id: client || null, template: k, assignee: who || null, due_date: due || null, recurrence: rec, created_by: me.id,
+      ...(selectedLegacy?.description && copyDescription ? { sop: writeSop({ links: [], notes: 'Archived Karbon template description (unverified):\n' + selectedLegacy.description }) } : {})
     }).select().single();
     if (error) { setBusy(false); return toast('Could not create: ' + error.message); }
-    const tasks = TEMPLATES[k].tasks.map((t, i) => ({ work_id: w.id, title: t, position: i }));
+    const tasks = (TEMPLATES[k]?.tasks || []).map((t, i) => ({ work_id: w.id, title: t, position: i }));
     if (tasks.length) await sb().from('work_tasks').insert(tasks);
     if (thread) await sb().from('threads').update({ work_id: w.id, client_id: thread.client_id || client || null }).eq('id', thread.id);
     if (client) await sb().from('activity').insert({ client_id: client, work_id: w.id, thread_id: thread?.id || null, actor: me.id, text: `Work created: ${w.title}` });
@@ -39,9 +64,23 @@ export default function CreateWork({ thread, clients, initialClient, taskMode = 
         <label>Client<select disabled={Boolean(initialClient)} value={client} onChange={e => setClient(e.target.value)}>
           <option value="">No client</option>{clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select></label>
-        <label>Template<select value={k} onChange={e => { setK(e.target.value); setRec(TEMPLATES[e.target.value].recurrence); }}>
+        <label>Template<select value={k} onChange={e => chooseTemplate(e.target.value)}>
           {Object.entries(TEMPLATES).map(([key, t]) => <option key={key} value={key}>{t.name}{t.tasks.length ? ` (${t.tasks.length} tasks)` : ''}</option>)}
+          {legacy.length > 0 && <optgroup label="Archived Karbon templates">
+            {legacy.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </optgroup>}
         </select></label>
+        {catalogError && <p role="status" style={{ fontSize: 12 }}>Archived templates could not load. Existing templates are still available.</p>}
+        {selectedLegacy && <div style={{ fontSize: 13, marginBottom: 12 }}>
+          <p>Imported template. Original checklist and recurrence were not included in the export; add tasks and set repeats as needed.</p>
+          {selectedLegacy.description && <>
+            <details><summary>View archived description</summary><p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 180, overflowY: 'auto' }}>{selectedLegacy.description}</p></details>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <input type="checkbox" checked={copyDescription} onChange={e => setCopyDescription(e.target.checked)} style={{ width: 'auto' }} />
+              Copy archived description to SOP notes (unverified)
+            </label>
+          </>}
+        </div>}
         <label>Title<input required value={title} onChange={e => setTitle(e.target.value)} /></label>
         <div className="g2">
           <label>Assignee<select value={who} onChange={e => setWho(e.target.value)}>
