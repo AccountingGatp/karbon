@@ -328,3 +328,28 @@ test('Gmail push watches are renewed daily, not only when about to expire', asyn
     if (oldToken === undefined) delete process.env.GMAIL_PUSH_TOKEN; else process.env.GMAIL_PUSH_TOKEN = oldToken;
   }
 });
+
+test('saved reconnect resumes a failed mailbox immediately, keeping previously imported emails and history', async () => {
+  const w = world(), now = Date.now();
+  w.T.mailbox_tokens = [{mailbox_id: ACC, updated_at: new Date(now - DAY).toISOString()}];
+  w.g.add({id:'before-reconnect', from:client, at:now-DAY});
+  await run(w);
+  assert.ok(has(w,'before-reconnect'));
+  const cursor = w.mb().history_id;
+  const list = w.g.api.users.messages.list;
+  w.g.api.users.messages.list = async () => {throw Object.assign(new Error('invalid_grant'), {response:{status:400,data:{error:'invalid_grant'}}});};
+  w.unpause();
+  await runTick();
+  assert.match(w.mb().last_error, /invalid_grant/);
+  assert.ok(w.state().notBefore > Date.now());
+  w.g.api.users.messages.list = list;
+  w.g.add({id:'after-reconnect', from:client, at:now});
+  w.T.mailbox_tokens[0].updated_at = new Date().toISOString();
+  // Crucially, do not manually unpause or reset the cursor.
+  await runTick();
+  assert.ok(has(w,'before-reconnect'));
+  assert.ok(has(w,'after-reconnect'));
+  assert.notEqual(w.mb().history_id, cursor);
+  assert.equal(w.mb().last_error, null);
+  assert.equal(w.T.messages.filter(m=>m.gmail_message_id==='before-reconnect').length, 1);
+});

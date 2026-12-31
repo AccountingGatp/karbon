@@ -6,7 +6,7 @@ import { forwardedFromClient } from './forward';
 import { KAARBON_HEADER } from './send';
 import { realFiles } from './attachments';
 import { ALERT_HEADER } from './sync-alerts';
-import { errorStatus, getInitialDays, LIST_PAGE_SIZE, NEWEST_COUNT, NEWEST_QUERY, runMailboxBatch, type SyncResult } from './sync-engine';
+import { errorStatus, freshState, prepareStateForToken, getInitialDays, LIST_PAGE_SIZE, NEWEST_COUNT, NEWEST_QUERY, runMailboxBatch, type SyncResult } from './sync-engine';
 import {
   acquireSyncLease, releaseSyncLease, acquireMailboxLease, releaseMailboxLease, loadSyncState, saveSyncState,
   readSetting, writeSetting, mailPrefs, lockMessage, loadSkipped, saveSkipped
@@ -269,7 +269,18 @@ async function syncMailbox(mb: any, deadline: number, opts: { quick?: boolean; b
   };
   const result = await runMailboxBatch(mb, {
     now: Date.now,
-    load: () => loadSyncState(db, mb.id),
+    load: async () => {
+      const [saved, revision] = await Promise.all([
+        loadSyncState(db, mb.id),
+        db.from('mailbox_tokens').select('updated_at').eq('mailbox_id', mb.id).maybeSingle()
+      ]);
+      if (revision.error) throw revision.error;
+      if (!revision.data?.updated_at) return saved;
+      const current = saved || freshState(mb);
+      const prepared = prepareStateForToken(current, revision.data.updated_at, mb.last_checked_at || mb.last_synced_at, mb.last_error);
+      if (prepared !== current) await saveSyncState(db, mb.id, prepared);
+      return prepared;
+    },
     save: state => saveSyncState(db, mb.id, state),
     profile: async () => (await (await client()).users.getProfile({ userId: 'me' }, options)).data.historyId,
     list: async state => state.mode === 'initial' ? search(state.query!, state.pageToken) : history(state.baseHistoryId!, state.pageToken),

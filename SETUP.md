@@ -180,7 +180,7 @@ Gmail can tell the app the moment mail arrives. This uses Google Cloud Pub/Sub, 
 5. **Pub/Sub → Subscriptions → Create subscription** on that topic: delivery type **Push**, endpoint `https://APP_URL_HERE/api/gmail/push?token=YOUR_PUSH_TOKEN`, acknowledgement deadline **60 seconds**.
 6. In Vercel, add `GMAIL_PUBSUB_TOPIC` (the full topic name) and `GMAIL_PUSH_TOKEN` (your string), then redeploy.
 
-Within an hour the background job asks Gmail to watch every connected mailbox and renews each watch daily. If a watch fails, the background sync remains the fallback. Google may still revoke OAuth authorization; if Settings says Gmail reconnect required, connect the same mailbox again (no existing mail is deleted). To turn it off, remove the two variables. Everything else keeps working without push.
+Within an hour the background job asks Gmail to watch every connected mailbox and renews each watch daily. If a watch fails, the background sync remains the fallback. Google may still revoke OAuth authorization; if Settings says Gmail reconnect required, connect the same mailbox again (no existing mail is deleted). Reconnection tests the new refresh token directly before saving it; a failure displays the safe Google error code, and a verified token tells the next leased sync to resume the existing checkpoint without the old non-quota retry delay. To turn it off, remove the two variables. Everything else keeps working without push.
 
 ### Replying from another email ID (for example nikhar@ instead of accounting@)
 

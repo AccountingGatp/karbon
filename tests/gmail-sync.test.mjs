@@ -570,3 +570,51 @@ test('Gmail Retry-After is respected when the server asks for a longer pause', a
   assert.equal(r.status,'backoff');
   assert.equal(f.state.notBefore,1800000180000);
 });
+
+test('new credential clears authorization backoff, preserves all unfinished work and keeps quota pacing', async () => {
+  const { freshState, prepareStateForToken } = await import('../lib/sync-engine.ts');
+  const old = '2026-12-29T04:00:00.000Z', current = '2026-12-31T05:56:03.130Z';
+  const s = { ...freshState({history_id: '123'}), authTokenUpdatedAt: old, notBefore: 999, failures: 8,
+    pending: ['a','b'], pageToken: 'next', deferred: { c: { failures: 2, retryAt: 123 } },
+    usage: [[123, 60]], gap: { query:'before:123', pending:['d'], pageToken:null, lastPage:false } };
+  const recovered = prepareStateForToken(s, current, old, 'invalid_grant');
+  assert.equal(recovered.notBefore, 0);
+  assert.equal(recovered.failures, 0);
+  assert.equal(recovered.authTokenUpdatedAt, current);
+  for (const key of ['baseHistoryId','pending','pageToken','deferred','usage','gap']) assert.deepEqual(recovered[key], s[key]);
+  assert.equal(prepareStateForToken(recovered, current, old, 'invalid_grant'), recovered);
+  const paced = prepareStateForToken({...s, quota: true}, current, old, 'invalid_grant');
+  assert.equal(paced.notBefore, 999);
+  assert.equal(paced.quota, true);
+  const {authTokenUpdatedAt, ...legacy} = s;
+  assert.equal(prepareStateForToken(legacy, current, old, 'invalid_grant').notBefore, 0);
+  assert.equal(prepareStateForToken(legacy, old, current, 'network error').notBefore, 999);
+});
+
+test('invalid_grant is not treated as an expired page token or individual failing email', async () => {
+  const authError = Object.assign(new Error('invalid_grant'), {response:{status:400,data:{error:'invalid_grant',error_subtype:'invalid_rapt'}}});
+  let fail = false;
+  const f = fixture({ mailbox: {history_id:'123'}, behavior: { list: s => {
+    if (s.pageToken && fail) throw authError;
+    return s.pageToken ? {ids:['b'],historyId:'124'} : {ids:['a'],nextPageToken:'1'};
+  }}});
+  await f.batch(1);
+  assert.equal(f.state.pageToken, '1');
+  fail = true; f.advance(MIN_RETRY_MS+1);
+  const out = await f.batch();
+  assert.equal(out.status, 'error');
+  assert.match(out.message, /invalid_rapt/);
+  assert.equal(f.state.pageToken, '1');
+  assert.equal(f.checkpoint, '123');
+  const g = fixture({pages:[{ids:['a']}],behavior:{importOne:async()=>{throw authError;}}});
+  await g.batch();
+  assert.deepEqual(g.state.pending, ['a']);
+  assert.equal(g.state.tries?.a, undefined);
+});
+
+test('Google diagnostics do not disclose raw response, token or error description', async () => {
+  const { safeGoogleAuthCode } = await import('../lib/sync-engine.ts');
+  assert.equal(safeGoogleAuthCode({response:{status:400,data:{error:'invalid_grant',error_subtype:'invalid_rapt',refresh_token:'secret',error_description:'secret'}}}), 'invalid_grant:invalid_rapt');
+  assert.equal(safeGoogleAuthCode({response:{status:401,data:{error:'secret-token'}}}), 'http_401');
+  assert.equal(safeGoogleAuthCode(new Error('some secret')), 'google_request_failed');
+});

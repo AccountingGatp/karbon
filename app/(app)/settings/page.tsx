@@ -11,6 +11,8 @@ const ERR: Record<string, string> = {
   not_allowed: 'Only admins and partners can connect mailboxes.',
   state: 'The Google sign-in expired. Please try again.',
   invalid_grant: 'Google rejected this sign-in. Connect the same Gmail mailbox again.',
+  oauth_exchange_failed: 'Google could not complete sign-in. Review the Google error below.',
+  refresh_validation_failed: 'Google did not accept the new refresh token. The previous connection and all existing emails were preserved.',
   no_refresh_token: 'Google did not grant offline access. Remove the app at myaccount.google.com/permissions and connect again.',
   wrong_domain: 'That mailbox is not on an allowed domain. Add its domain to ALLOWED_MAILBOX_DOMAINS (see SETUP.md).',
   save_failed: 'Could not save the mailbox. Check the database setup.'
@@ -130,8 +132,8 @@ function Settings() {
   return (
     <>
       <div className="top"><div><p className="mu">Connected mailboxes and your team</p></div></div>
-      {sp.get('connected') && <div className="ok">Connected {sp.get('connected')}. Recent emails are queued for import into Triage. Import runs in small batches automatically.</div>}
-      {sp.get('error') && <div className="err">{ERR[sp.get('error')!] || 'Something went wrong.'}</div>}
+      {sp.get('connected') && <div className="ok">Connected {sp.get('connected')}. Gmail refresh authorization verified. The next sync resumes from the existing checkpoint; the previous status clears once Gmail import succeeds.</div>}
+      {sp.get('error') && <div className="err">{ERR[sp.get('error')!] || 'Something went wrong.'}{sp.get('google_error') && /^[a-z0-9_:]{1,100}$/.test(sp.get('google_error')!) && <span> Google error: {sp.get('google_error')}.</span>}</div>}
 
       <div className="panel" style={{ marginBottom: 20 }}>
         <h3>Mailboxes</h3>

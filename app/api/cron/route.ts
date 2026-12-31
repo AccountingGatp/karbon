@@ -17,7 +17,7 @@ export async function GET(req: Request) {
   console.info('mail sync tick', JSON.stringify({
     busy: result.busy, mailboxes: boxes.length, remaining: result.remaining,
     imported: boxes.reduce((sum, box) => sum + (box.imported || 0), 0),
-    statuses: boxes.map(box => box.status), push: typeof result.push === 'string' ? result.push : 'checked'
+    statuses: boxes.map(box => box.status), authErrors: boxes.filter(box => /invalid_grant/i.test(box.message || '')).length, push: typeof result.push === 'string' ? result.push : 'checked'
   }));
   return NextResponse.json(result);
 }

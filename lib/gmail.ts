@@ -9,6 +9,20 @@ export function oauthClient() {
   return new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, `${process.env.APP_URL}/api/gmail/callback`);
 }
 
+// A successful authorization-code exchange alone is not enough. Use a separate
+// client that has ONLY the refresh token, not the short-lived access token,
+// to prove the same refresh path used by background sync will work.
+export async function validateMailboxRefreshToken(refreshToken: string) {
+  const o = oauthClient();
+  o.setCredentials({ refresh_token: refreshToken });
+  const { token } = await o.getAccessToken();
+  if (!token) throw new Error('Google returned no access token');
+  const profile = await google.gmail({ version: 'v1', auth: o }).users.getProfile({ userId: 'me' }, { timeout: 8000, retry: false });
+  const email = String(profile.data.emailAddress || '').toLowerCase();
+  if (!email) throw new Error('Google returned no mailbox address');
+  return email;
+}
+
 export async function gmailFor(mailboxId: string) {
   const { data, error } = await supabaseAdmin().from('mailbox_tokens').select('refresh_token').eq('mailbox_id', mailboxId).single();
   if (error || !data) throw new Error('Mailbox is not connected');

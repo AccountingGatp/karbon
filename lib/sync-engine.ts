@@ -65,6 +65,8 @@ export type SyncState = {
   lastPage: boolean;
   notBefore: number;
   failures: number;
+  /** Last refresh-token revision consumed by a leased synchronization run. */
+  authTokenUpdatedAt?: string;
   /** legacy (version 1): start of the old time-window live pass */
   liveAfter?: number | null;
   live?: LiveJob | null;
@@ -134,6 +136,33 @@ export function isInvalidGrant(e: any): boolean {
   return e?.response?.data?.error === 'invalid_grant' || /\binvalid_grant\b/i.test(String(e?.message || e));
 }
 export const RECONNECT_MESSAGE = 'invalid_grant: Gmail authorization is no longer valid. Reconnect this mailbox in Settings.';
+
+// Only allow known OAuth codes/subtypes and numeric HTTP statuses in diagnostics.
+// Never serialize Google request/response bodies: they may contain credentials.
+export function safeGoogleAuthCode(e: any): string {
+  const allowed = new Set(['invalid_grant', 'invalid_client', 'unauthorized_client', 'access_denied',
+    'invalid_scope', 'invalid_request', 'admin_policy_enforced', 'interaction_required',
+    'temporarily_unavailable', 'server_error', 'org_internal']);
+  const raw = e?.response?.data?.error;
+  const candidate = typeof raw === 'string' ? raw : String(e?.message || '').toLowerCase().match(/^([a-z_]+)(?:$|:)/)?.[1];
+  const code = isInvalidGrant(e) ? 'invalid_grant' : candidate && allowed.has(candidate) ? candidate
+    : errorStatus(e) ? 'http_' + errorStatus(e) : 'google_request_failed';
+  const subtype = e?.response?.data?.error_subtype;
+  return code + (['invalid_rapt', 'invalid_grant', 'admin_policy_enforced'].includes(subtype) ? ':' + subtype : '');
+}
+
+// Prepare the existing checkpoint after a newly saved credential is discovered.
+// The caller holds the mailbox lease: only authorization-related delay is reset;
+// pending IDs, history, deferred jobs and rolling quota reservations stay intact.
+export function prepareStateForToken(state: SyncState, updatedAt?: string | null, lastCheckedAt?: string | null, lastError?: string | null): SyncState {
+  const revision = Date.parse(updatedAt || '');
+  if (!Number.isFinite(revision)) return state;
+  const previous = Date.parse(state.authTokenUpdatedAt || '');
+  if (Number.isFinite(previous) && revision <= previous) return state;
+  const reconnect = Number.isFinite(previous) || (isInvalidGrant(lastError) && revision > (Date.parse(lastCheckedAt || '') || 0));
+  return { ...state, authTokenUpdatedAt: updatedAt!,
+    ...(reconnect && !state.quota ? { notBefore: 0, failures: 0 } : {}) };
+}
 export function isQuotaError(e: any): boolean {
   const reasons = e?.response?.data?.error?.errors?.map((x: any) => x.reason).join(' ') || '';
   return errorStatus(e) === 429 ||
@@ -278,13 +307,13 @@ export async function runMailboxBatch(
         // Rate limits never count against a message. Anything else does, including server
         // errors: otherwise one email Gmail cannot deliver would block all mail behind it.
         // Nothing is lost: a deferred email is retried until it is imported.
-        if (!isQuotaError(r.reason)) {
+        if (!isQuotaError(r.reason) && !isInvalidGrant(r.reason)) {
           const tries = state.tries || (state.tries = {});
           tries[id] = (tries[id] || 0) + 1;
           const outage = isTransient(r.reason) && !results.some(x => x.status === 'fulfilled');
           if (tries[id] >= (outage ? MAX_OUTAGE_TRIES : MAX_TRIES)) { delete tries[id]; defer(id); return; }
         }
-        keep.push(id); failure = failure || r.reason;
+        keep.push(id); failure = isInvalidGrant(r.reason) ? r.reason : failure || r.reason;
       });
       attempted += chunk.length;
       job.pending = [...keep, ...job.pending.slice(chunk.length)];
@@ -315,7 +344,7 @@ export async function runMailboxBatch(
       catch (e) {
         // All job types (live, main and gap) can receive an expired page token.
         // Restart this job from page one; already imported IDs are deduplicated.
-        if (job.pageToken && errorStatus(e) === 400 && !isQuotaError(e)) {
+        if (job.pageToken && errorStatus(e) === 400 && !isQuotaError(e) && !isInvalidGrant(e)) {
           job.pageToken = null; job.lastPage = false; job.pending = [];
           await d.save(state);
           return false;
@@ -360,11 +389,11 @@ export async function runMailboxBatch(
         attempted += chunk.length;
         results.forEach((r, i) => {
           if (r.status === 'fulfilled') markSuccess(chunk[i], r.value);
-          else if (!isQuotaError(r.reason)) defer(chunk[i]);
+          else if (!isQuotaError(r.reason) && !isInvalidGrant(r.reason)) defer(chunk[i]);
         });
         await d.save(state);
-        const quota = results.find(r => r.status === 'rejected' && isQuotaError((r as PromiseRejectedResult).reason));
-        if (quota) throw (quota as PromiseRejectedResult).reason;
+        const blocked = results.find(r => r.status === 'rejected' && (isQuotaError(r.reason) || isInvalidGrant(r.reason)));
+        if (blocked?.status === 'rejected') throw blocked.reason;
       }
     }
 
@@ -381,7 +410,7 @@ export async function runMailboxBatch(
       await spend(GMAIL_COST.get, true);
       attempted++;
       try { markSuccess(id, await d.importOne(id)); }
-      catch (e) { if (isQuotaError(e)) throw e; defer(id); }
+      catch (e) { if (isQuotaError(e) || isInvalidGrant(e)) throw e; defer(id); }
       await d.save(state);
     }
 
@@ -439,7 +468,7 @@ export async function runMailboxBatch(
           await d.complete(state.baseHistoryId);
           caughtUp = 'Gmail history expired. Catching up with a search; nothing will be missed.';
         } else {
-        if (state.pageToken && errorStatus(e) === 400 && !isQuotaError(e)) {
+        if (state.pageToken && errorStatus(e) === 400 && !isQuotaError(e) && !isInvalidGrant(e)) {
           // An expired pagination token is replayed from page one; saved ids make it idempotent.
           state.pageToken = null; state.lastPage = false; state.pending = []; state.failures = 0;
           await d.save(state);
@@ -462,6 +491,7 @@ export async function runMailboxBatch(
         next.gap = state.gap || null;
         // A completed history pass does not reset the rolling quota window or lose retries.
         next.usage = state.usage || [];
+        next.authTokenUpdatedAt = state.authTokenUpdatedAt;
         next.deferred = state.deferred;
         next.skipped = state.skipped;
         next.reconciledAt = state.reconciledAt;
@@ -516,7 +546,7 @@ export async function runMailboxBatch(
         d.now() + Math.min(5 * 60_000, WINDOW_MS * state.failures + 5_000));
     } else state.notBefore = Math.max(state.notBefore, d.now() + retryDelay(state.failures));
     await d.save(state);
-    if (isInvalidGrant(e)) return result('error', RECONNECT_MESSAGE);
+    if (isInvalidGrant(e)) return result('error', RECONNECT_MESSAGE + ' (Google: ' + safeGoogleAuthCode(e) + ')');
     if (isQuotaError(e)) return result('backoff', 'Gmail rate limit reached; import will resume automatically.');
     if (isTransient(e)) return result('backoff', 'Temporary Gmail/network error; import will resume automatically.');
     return result('error', String(e?.message || e).slice(0, 400));
